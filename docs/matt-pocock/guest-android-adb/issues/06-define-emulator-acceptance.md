@@ -1,6 +1,7 @@
 # Define emulator-backed acceptance from a development guest
 
 Type: grilling
+Status: claimed
 Blocked by: 05
 
 ## Question
