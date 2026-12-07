@@ -106,7 +106,7 @@ function reportAssigned(env: AndroidSetupEnvironment, result: AssignDeviceResult
     kept: `${device} was already assigned; kept its keys.`,
     replaced:
       `assigned ${device} in place of the previous device and replaced every key. ` +
-      'Restart run-hosting if it is running, and provision guests again.',
+      "Restart run-hosting if it is running, and provision guests again with 'susentorno android-setup-guest'.",
   };
   env.out(`${COMMAND}: ${messages[result.change]}`);
   env.out(`  The host firewall admits guests to ${result.hostIp}:${ADB_SSH_PORT}.`);

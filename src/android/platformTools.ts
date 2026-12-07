@@ -64,12 +64,13 @@ export async function ensurePlatformToolsArchives(
   release: PlatformToolsRelease = PLATFORM_TOOLS,
 ): Promise<PlatformToolsArchives> {
   return {
-    windows: await ensureArchive(cacheDir, download, release.windows),
-    linux: await ensureArchive(cacheDir, download, release.linux),
+    windows: await ensurePinnedArchive(cacheDir, download, release.windows),
+    linux: await ensurePinnedArchive(cacheDir, download, release.linux),
   };
 }
 
-async function ensureArchive(
+/** The same for one archive. */
+export async function ensurePinnedArchive(
   cacheDir: string,
   download: Download,
   { url, sha256 }: PinnedArchive,
