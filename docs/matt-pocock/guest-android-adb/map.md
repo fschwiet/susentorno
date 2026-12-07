@@ -22,10 +22,9 @@ An implementation-ready spec for giving a Windows guest opt-in access through `a
 - [Choose how the guest reaches the ADB server](issues/04-choose-guest-adb-connection.md) uses guest-initiated SSH to the fixed ADB relay and explicit server selection on a separate loopback port.
 - [Define how ADB access is enabled and revoked](issues/05-define-adb-lifecycle.md) requires opt-in per hosting run, offers integrated and standalone guest provisioning, and cuts device access on unplug or hosting shutdown.
 - [Define emulator-backed acceptance from a development guest](issues/06-define-emulator-acceptance.md) sets an opt-in `guest` test with an accelerated Android Emulator and one disposable Windows guest.
+- [Define the physical-host Android check](issues/07-define-physical-android-check.md) requires separate host and guest evidence for the assigned USB phone, including locked idle and recovery checks.
 
 ## Not yet specified
-
-- Hardware-specific compatibility cases to include in acceptance after the USB transport and first target device are known.
 
 ## Out of scope
 
