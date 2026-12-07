@@ -1,6 +1,7 @@
 # Define how ADB access is enabled and revoked
 
 Type: grilling
+Status: claimed
 Blocked by: 04
 
 ## Question
