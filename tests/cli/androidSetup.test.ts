@@ -34,6 +34,7 @@ describe('susentorno android-setup: command surface', () => {
       '--clear',
       'elevated (Administrator)',
       'USB assignment is not available yet',
+      'Requires Docker',
     ]) {
       expect(help, phrase).toContain(phrase);
     }

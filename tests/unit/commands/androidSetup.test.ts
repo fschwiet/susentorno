@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir, type NetworkInterfaceInfo } from 'node:os';
 import { join } from 'node:path';
+import { AdbToolsError } from '../../../src/android/adbToolsError';
 import { envPaths } from '../../../src/envPaths';
 import { readAndroidAssignment } from '../../../src/android/assignment';
 import {
@@ -30,6 +31,7 @@ function fakeHost() {
     ruleCreationFails: false,
     /** What the listener query answers: a count, or undefined when the query itself fails. */
     listeners: 0 as number | undefined,
+    toolsFail: false,
     changes: 0,
     out: [] as string[],
     err: [] as string[],
@@ -41,6 +43,10 @@ function fakeHost() {
         {
           exec: { run: async (command) => respond(command) },
           cwd,
+          prepareTools: async ({ notify }) => {
+            if (host.toolsFail) throw new AdbToolsError('Docker is not available. Start it.');
+            notify('license notice');
+          },
           homedir: 'C:\\Users\\me',
           interfaces: (host.hasNetwork
             ? {
@@ -134,6 +140,36 @@ describe('android-setup --emulator-endpoint', () => {
     host.ruleRemovalFails = true;
     expect(await host.run({ emulatorEndpoint: EMULATOR })).toBe(1);
     expect(host.rules).toEqual([RULE]);
+  });
+});
+
+describe('android-setup when the ADB tools cannot be prepared', () => {
+  it('names the fix and saves nothing', async () => {
+    const host = fakeHost();
+    host.toolsFail = true;
+    expect(await host.run({ emulatorEndpoint: EMULATOR })).toBe(1);
+    expect(host.err).toEqual(['android-setup: Docker is not available. Start it.']);
+    expect(host.changes).toBe(0);
+    expect(existsSync(envPaths(cwd).androidDir)).toBe(false);
+  });
+
+  it('leaves an earlier assignment and its rule working, even for a different device', async () => {
+    const host = fakeHost();
+    await host.run({ emulatorEndpoint: EMULATOR });
+    expect(host.out[0]).toBe('android-setup: license notice');
+    const before = host.assignment();
+    host.toolsFail = true;
+    expect(await host.run({ emulatorEndpoint: { ...EMULATOR, port: 5557 } })).toBe(1);
+    expect(host.assignment()).toEqual(before);
+    expect(host.rules).toEqual([RULE]);
+  });
+
+  it('can still clear, which needs none of them', async () => {
+    const host = fakeHost();
+    await host.run({ emulatorEndpoint: EMULATOR });
+    host.toolsFail = true;
+    expect(await host.run({ clear: true })).toBe(0);
+    expect(host.assignment()).toBeNull();
   });
 });
 

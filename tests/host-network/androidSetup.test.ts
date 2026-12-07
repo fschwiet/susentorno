@@ -20,7 +20,13 @@ const exec = createRealPowerShellExec();
 let cwd: string;
 let hostIp: string;
 
-const deps = () => ({ exec, paths: envPaths(cwd), homedir: homedir() });
+const deps = () => ({
+  exec,
+  paths: envPaths(cwd),
+  homedir: homedir(),
+  // This tier has no Docker; the proxy-stack tier prepares and runs the real image.
+  prepareTools: async () => {},
+});
 const adbRules = () => queryRuleFilters(exec, RULE_NAME);
 
 async function deleteTestNetwork(): Promise<void> {

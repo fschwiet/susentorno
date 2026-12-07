@@ -1,8 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import ssh2 from 'ssh2';
+import { isUsableAdbKeyPair } from '../../../src/android/adbKeyPair';
 import { envPaths, type EnvPaths } from '../../../src/envPaths';
 import {
   AndroidAssignmentError,
@@ -11,6 +20,7 @@ import {
   parseEmulatorEndpoint,
   readAndroidAssignment,
   saveAndroidAssignment,
+  writeAdbKeyFiles,
   type AssignedDevice,
 } from '../../../src/android/assignment';
 
@@ -56,6 +66,11 @@ describe('saving an assignment', () => {
     }
   });
 
+  it('creates a usable ADB key pair', () => {
+    const { assignment } = saveAndroidAssignment(paths, undefined, EMULATOR);
+    expect(isUsableAdbKeyPair(assignment.adbKey)).toBe(true);
+  });
+
   it('keeps every key for the same device', () => {
     const first = saveAndroidAssignment(paths, undefined, EMULATOR);
     const second = saveAndroidAssignment(paths, undefined, { ...EMULATOR });
@@ -72,6 +87,7 @@ describe('saving an assignment', () => {
     expect(second.assignment.device).toEqual(device);
     expect(second.assignment.sshHostKey.privateKey).not.toBe(first.sshHostKey.privateKey);
     expect(second.assignment.forwardingKey.privateKey).not.toBe(first.forwardingKey.privateKey);
+    expect(second.assignment.adbKey.privateKey).not.toBe(first.adbKey.privateKey);
     expect(readAndroidAssignment(paths, undefined)).toEqual(second.assignment);
   });
 
@@ -94,6 +110,27 @@ describe('saving an assignment', () => {
 
   it('refuses an isolation name that could escape the assignment directory', () => {
     expect(() => androidAssignmentFile(paths, '../proxy')).toThrow('is invalid');
+  });
+});
+
+describe('the ADB key files for the container', () => {
+  it('hold only the pair, and go away with the assignment', () => {
+    const { assignment } = saveAndroidAssignment(paths, 'test', EMULATOR);
+    const dir = writeAdbKeyFiles(paths, 'test', assignment);
+    expect(readdirSync(dir).sort()).toEqual(['adbkey', 'adbkey.pub']);
+    expect(readFileSync(join(dir, 'adbkey'), 'utf8')).toBe(assignment.adbKey.privateKey);
+    expect(readFileSync(join(dir, 'adbkey.pub'), 'utf8')).toContain(assignment.adbKey.publicKey);
+    clearAndroidAssignment(paths, 'test');
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  it('are kept for the same device and removed when another replaces it', () => {
+    const { assignment } = saveAndroidAssignment(paths, undefined, EMULATOR);
+    const dir = writeAdbKeyFiles(paths, undefined, assignment);
+    saveAndroidAssignment(paths, undefined, EMULATOR);
+    expect(existsSync(join(dir, 'adbkey'))).toBe(true);
+    saveAndroidAssignment(paths, undefined, { kind: 'usb', serial: 'OTHER' });
+    expect(existsSync(join(dir, 'adbkey'))).toBe(false);
   });
 });
 
@@ -122,6 +159,7 @@ describe('a damaged assignment', () => {
         JSON.stringify({ ...good, device: { kind: 'emulator', host: '192.168.1.5', port: 5555 } }),
     ],
     ['a missing key', (good: object) => JSON.stringify({ ...good, forwardingKey: undefined })],
+    ['a missing ADB key', (good: object) => JSON.stringify({ ...good, adbKey: undefined })],
   ])('is refused and left alone: %s', (_name, damage) => {
     const good = saveAndroidAssignment(paths, undefined, EMULATOR).assignment;
     const text = damage(good);

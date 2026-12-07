@@ -25,16 +25,23 @@ export interface AndroidSetupDeps {
   interfaces?: NodeJS.Dict<NetworkInterfaceInfo[]>;
 }
 
+export interface AssignDeviceDeps extends AndroidSetupDeps {
+  /** Downloads the pinned Platform-Tools and builds the ADB image; see prepareAdbTools. */
+  prepareTools: () => Promise<unknown>;
+}
+
 export interface AssignDeviceResult extends SavedAssignment {
   hostIp: string;
 }
 
 /**
- * Saves the assignment, then opens the port, so setup never opens it without
- * keys behind it. Rerunning after a failure at either step completes it.
+ * Prepares the ADB tools before it touches the assignment, so a failure there
+ * leaves an earlier one working. Saves the assignment, then opens the port, so
+ * setup never opens it without keys behind it. Rerunning after a failure at any
+ * step completes it.
  */
 export async function assignAndroidDevice(
-  deps: AndroidSetupDeps,
+  deps: AssignDeviceDeps,
   isolationName: string | undefined,
   device: AssignedDevice,
 ): Promise<AssignDeviceResult> {
@@ -46,6 +53,7 @@ export async function assignAndroidDevice(
     );
   }
 
+  await deps.prepareTools();
   const saved = saveAndroidAssignment(deps.paths, isolationName, device);
   await replaceAdbFirewallRule(deps.exec, {
     ruleName: resolveHostNetworkNames(isolationName).adbRuleName,

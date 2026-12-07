@@ -6,6 +6,8 @@ import {
   type AssignDeviceResult,
   type ClearAndroidSetupResult,
 } from '../android/androidSetup';
+import { prepareAdbTools, type AdbToolsDeps } from '../android/adbTools';
+import { AdbToolsError } from '../android/adbToolsError';
 import {
   AndroidAssignmentError,
   describeAssignedDevice,
@@ -32,6 +34,7 @@ export interface AndroidSetupEnvironment {
   cwd: string;
   homedir: string;
   interfaces?: NodeJS.Dict<NetworkInterfaceInfo[]>;
+  prepareTools: (deps: Pick<AdbToolsDeps, 'homedir' | 'notify'>) => Promise<unknown>;
   /** Standard output and standard error. */
   out: (line: string) => void;
   err: (line: string) => void;
@@ -67,6 +70,11 @@ export async function executeAndroidSetup(
     paths: envPaths(env.cwd),
     homedir: env.homedir,
     interfaces: env.interfaces,
+    prepareTools: () =>
+      env.prepareTools({
+        homedir: env.homedir,
+        notify: (line) => env.out(`${COMMAND}: ${line}`),
+      }),
   };
   try {
     if (options.emulatorEndpoint) {
@@ -80,7 +88,11 @@ export async function executeAndroidSetup(
     reportCleared(env, cleared);
     return cleared.ruleError === undefined ? 0 : fail(cleared.ruleError);
   } catch (error) {
-    if (error instanceof HostNetworkError || error instanceof AndroidAssignmentError) {
+    if (
+      error instanceof HostNetworkError ||
+      error instanceof AndroidAssignmentError ||
+      error instanceof AdbToolsError
+    ) {
       return fail(error.message);
     }
     throw error;
@@ -128,8 +140,9 @@ export function registerAndroidSetup(program: Command): void {
   program
     .command(COMMAND)
     .description(
-      'Assign one Android device to this environment for the selected host network: save the assignment, ' +
-        'create its SSH keys, and open the host firewall for the ADB service. USB assignment is not available ' +
+      'Assign one Android device to this environment for the selected host network: download ' +
+        'the pinned Android SDK Platform-Tools, build the ADB image, save the assignment with its keys, and ' +
+        'open the host firewall for the ADB service. Requires Docker. USB assignment is not available ' +
         'yet. Requires an elevated (Administrator) PowerShell/terminal. Rerunning for the same device keeps its ' +
         'keys and repairs the firewall rule; a different device replaces the assignment and every key.',
     )
@@ -154,6 +167,7 @@ export function registerAndroidSetup(program: Command): void {
         exec: createRealPowerShellExec(),
         cwd: process.cwd(),
         homedir: homedir(),
+        prepareTools: prepareAdbTools,
         out: (line) => console.log(line),
         err: (line) => console.error(line),
       });

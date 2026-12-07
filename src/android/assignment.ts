@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import type { EnvPaths } from '../envPaths';
 import { resolveHostNetworkNames } from '../hostNetwork/hostNetworkNames';
 import { writeFileAtomic } from '../writeFileAtomic';
+import { generateAdbKeyPair, isUsableAdbKeyPair, type AdbKeyPair } from './adbKeyPair';
 import { generateSshKeyPair, isUsableSshKeyPair, type SshKeyPair } from './sshKeyPair';
 
 /** The one device an assignment names. `emulator` is the test-only stand-in for a USB phone. */
@@ -16,6 +17,8 @@ export interface AndroidAssignment {
   sshHostKey: SshKeyPair;
   /** Authenticates the guest to the ADB service; the guest holds the private half. */
   forwardingKey: SshKeyPair;
+  /** Authenticates the ADB server to the device. Only the host ever holds the private half. */
+  adbKey: AdbKeyPair;
 }
 
 /** An assignment or device the operator has to correct; commands print the message as it is. */
@@ -35,6 +38,27 @@ function assignmentDir(paths: EnvPaths, isolationName: string | undefined): stri
 
 export function androidAssignmentFile(paths: EnvPaths, isolationName: string | undefined): string {
   return join(assignmentDir(paths, isolationName), 'assignment.json');
+}
+
+function adbKeyDir(paths: EnvPaths, isolationName: string | undefined): string {
+  return join(assignmentDir(paths, isolationName), 'adb-key');
+}
+
+/**
+ * Writes the ADB key out as the files an ADB server reads, and returns their
+ * directory, which holds nothing else and so can be mounted whole. The assignment
+ * file stays the one source: these are rewritten for every container.
+ */
+export function writeAdbKeyFiles(
+  paths: EnvPaths,
+  isolationName: string | undefined,
+  { adbKey }: AndroidAssignment,
+): string {
+  const dir = adbKeyDir(paths, isolationName);
+  mkdirSync(dir, { recursive: true });
+  writeFileAtomic(join(dir, 'adbkey'), adbKey.privateKey);
+  writeFileAtomic(join(dir, 'adbkey.pub'), `${adbKey.publicKey} susentorno\n`);
+  return dir;
 }
 
 /** Null when nothing is assigned. Throws AndroidAssignmentError when the saved file is unusable. */
@@ -78,9 +102,12 @@ export function saveAndroidAssignment(
     device,
     sshHostKey: generateSshKeyPair('susentorno-adb-host'),
     forwardingKey: generateSshKeyPair('susentorno-adb-forwarding'),
+    adbKey: generateAdbKeyPair(),
   };
   const file = androidAssignmentFile(paths, isolationName);
   mkdirSync(dirname(file), { recursive: true });
+  // First, so a failure leaves the old assignment whole: its files are rewritten on use.
+  rmSync(adbKeyDir(paths, isolationName), { recursive: true, force: true });
   writeFileAtomic(file, `${JSON.stringify(assignment, null, 2)}\n`);
   return { assignment, change: existing ? 'replaced' : 'created' };
 }
@@ -139,16 +166,19 @@ function isSameDevice(a: AssignedDevice, b: AssignedDevice): boolean {
 }
 
 function parseAssignment(text: string): AndroidAssignment | null {
-  let raw: { device?: unknown; sshHostKey?: unknown; forwardingKey?: unknown } | null;
+  let raw: Partial<Record<keyof AndroidAssignment, unknown>> | null;
   try {
     raw = JSON.parse(text) as typeof raw;
   } catch {
     return null;
   }
   const device = parseDevice(raw?.device);
-  const sshHostKey = parseKeyPair(raw?.sshHostKey);
-  const forwardingKey = parseKeyPair(raw?.forwardingKey);
-  return device && sshHostKey && forwardingKey ? { device, sshHostKey, forwardingKey } : null;
+  const sshHostKey = parseKeyPair(raw?.sshHostKey, isUsableSshKeyPair);
+  const forwardingKey = parseKeyPair(raw?.forwardingKey, isUsableSshKeyPair);
+  const adbKey = parseKeyPair(raw?.adbKey, isUsableAdbKeyPair);
+  return device && sshHostKey && forwardingKey && adbKey
+    ? { device, sshHostKey, forwardingKey, adbKey }
+    : null;
 }
 
 function parseDevice(value: unknown): AssignedDevice | null {
@@ -167,9 +197,13 @@ function parseDevice(value: unknown): AssignedDevice | null {
   return null;
 }
 
-function parseKeyPair(value: unknown): SshKeyPair | null {
+/** Both kinds of pair are saved as the text of their two halves. */
+function parseKeyPair(
+  value: unknown,
+  isUsable: (pair: SshKeyPair & AdbKeyPair) => boolean,
+): (SshKeyPair & AdbKeyPair) | null {
   const raw = value as Record<string, unknown> | null | undefined;
   if (typeof raw?.privateKey !== 'string' || typeof raw.publicKey !== 'string') return null;
   const pair = { privateKey: raw.privateKey, publicKey: raw.publicKey };
-  return isUsableSshKeyPair(pair) ? pair : null;
+  return isUsable(pair) ? pair : null;
 }
