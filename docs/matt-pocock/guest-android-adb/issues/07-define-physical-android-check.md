@@ -1,6 +1,7 @@
 # Define the physical-host Android check
 
 Type: grilling
+Status: claimed
 Blocked by: 04
 
 ## Question
