@@ -6,13 +6,14 @@ The maintainer chose to build this before the physical checks, which replaces th
 
 **Blocked by:** 10 (Rehearse the USB chain with a simulated device), 13 (Report ADB state and recover from faults), 18 (Assign a USB phone with `android-setup`)
 
-**Status:** needs-info
+**Status:** ready-for-agent
 
 - [ ] Each attachment finds the one Windows device with the assigned serial, attaches it, reads the serial on the Linux side, resolves the current node, and only then creates a container granted that node.
 - [ ] A mismatch or ambiguity at any step detaches the device, grants nothing, and reports `phone unverified`.
 - [ ] Bus IDs and nodes are never saved. A disconnect or reset discards the container and its grant, and the sequence starts again.
 - [ ] `usbipd`'s auto-attach is not used.
-- [ ] The container's non-root user reaches the node through a supplementary group. If it can't, the service reports the failure. It never falls back to root, privileged mode, or a wider grant.
+- [ ] After each serial check, a short-lived helper container limited as the spec's Container section describes sets only the verified node to a dedicated group and mode `0660`, then exits. The ADB container is created after that.
+- [ ] The ADB container's non-root user reaches the node through that supplementary group. If the helper fails or the node can't be opened, the service reports the failure. The ADB container never falls back to root, privileged mode, or a wider grant.
 - [ ] The assigned serial on an unbound device tells the operator to rerun `android-setup`.
 - [ ] A USB assignment refuses to start if `usbipd-win` is missing or its firewall rule is wider than the WSL path. Emulator assignments skip both checks.
 - [ ] Stopping hosting detaches the phone. Stale cleanup at the next start also detaches a phone left by a killed run.
@@ -36,3 +37,5 @@ Options:
 Option 1 with the helper container is recommended. It leaves the ADB container's privileges and device grant unchanged, and does not rely on running commands in Docker Desktop's own distribution. If it is accepted, update the spec's Container section and [ticket 03](03-choose-adb-server-and-device-transport.md), then return this ticket to `ready-for-agent`.
 
 The rest of the Linux-side sequence worked. Ticket 10 lists what to build on and has the scripts to recreate the simulated device. One finding supports an existing requirement here: a container left running after a disconnect could later open a different phone that reused the device number, so it must be removed before reattaching.
+
+**Decision (2026-12-07):** the maintainer approved option 1 with the helper container. The spec's Container section, [ticket 03](03-choose-adb-server-and-device-transport.md), and the checklist above are updated to match.

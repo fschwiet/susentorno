@@ -164,7 +164,7 @@ One new module owns the ADB container, the relay, the SSH listener, and USB atta
 
 - It runs with no network, as non-root, with all capabilities dropped, no privilege escalation, and a read-only root filesystem. Its only device is the verified node. Its only host mount is the dedicated ADB key files, read-only.
 - The server uses only the dedicated key and must not generate another.
-- **(new)** The non-root user gets access to the node through a supplementary group matching the node's group. If that does not work on the physical host, stop and revisit ticket 03. Do not run as root or use privileged mode.
+- The non-root user gets access to the node through a dedicated supplementary group. Docker Desktop's kernel creates the node as `root:root 0600`, so a separate short-lived helper container first sets that one verified node to the dedicated group and mode `0660`. This runs after every serial check and before the ADB container is created. The helper runs as root with only `CAP_CHOWN`, no network, no privilege escalation, and no device or host path other than that node. It runs a fixed program and exits. The ADB container's own confinement does not change. The maintainer approved this after [ticket 10](issues/10-rehearse-the-usb-chain-with-a-simulated-device.md). If it does not work on the physical host, stop and revisit ticket 03. Do not run the ADB container as root or use privileged mode.
 
 ### Relay (ticket 03, mechanism new)
 
@@ -290,7 +290,7 @@ The emulator path can be built and tested in a susentorno guest, but these assum
 
 1. `usbipd attach --wsl` works with only Docker Desktop's own WSL distribution running. Otherwise the docs must require another one.
 2. The attached phone's node is visible to Docker Desktop and can be granted to a container by itself.
-3. A non-root container user can open that node through a supplementary group.
+3. After the helper container sets the node's group and mode, a non-root container user can open it through that supplementary group.
 4. The Linux side exposes the phone's USB serial, so identity can be checked after attachment.
 5. The narrowed USB/IP firewall rule still allows the attachment.
 

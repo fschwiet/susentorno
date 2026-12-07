@@ -10,7 +10,7 @@ Record each result under `## Comments` with the Windows, `usbipd-win`, WSL, and 
 
 - [ ] 1. `usbipd attach --wsl` works with only Docker Desktop's own WSL distribution running. If not, note what else must be running.
 - [ ] 2. The phone's node is visible to Docker Desktop and can be granted to a container by itself.
-- [ ] 3. A non-root container user can open that node through a supplementary group.
+- [ ] 3. After the helper container sets the node's group and mode, a non-root container user can open it through that supplementary group. Record the node's original owner, group, and mode.
 - [ ] 4. The Linux side shows the phone's USB serial, and it matches the one Windows shows.
 - [ ] 5. With the `usbipd-win` firewall rule narrowed to the WSL path, attachment still works and a guest on the Internal switch cannot reach the USB/IP port.
 - [ ] The extra assumptions listed in tickets 18 and 19 are checked, if those tickets are done.
