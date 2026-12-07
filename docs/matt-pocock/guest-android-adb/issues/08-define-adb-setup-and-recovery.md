@@ -1,6 +1,7 @@
 # Define the host and guest ADB setup and recovery workflow
 
 Type: grilling
+Status: claimed
 Blocked by: 05, 07
 
 ## Question
