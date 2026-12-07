@@ -1,0 +1,27 @@
+# Plan ADB access for an isolated Windows guest
+
+Labels: wayfinder:map
+
+## Destination
+
+An implementation-ready spec for giving a Windows guest opt-in access through `adb.exe` to an Android device connected by USB to the host. The spec defines the supported workflows, the effect on network isolation, how to develop and verify the feature from a susentorno guest, and how to verify USB on a physical host.
+
+## Notes
+
+- Development takes place inside a susentorno guest without USB. Use the Android Emulator to exercise ADB workflows during development and reserve physical-device acceptance for the host with the USB device attached.
+- The development guest booted its Pixel 6 emulator (Android API 35) with Windows Hypervisor Platform acceleration and ran an ADB shell command through a separate loopback server. Test the guest-facing path with a separate disposable Windows guest on the Internal switch.
+- Start from susentorno's untrusted guest model. Use the existing terms *host*, *guest*, *Internal switch*, *isolation name*, and *network policy*. Consult [the network isolation ADR](../../adr/0003-transparent-interception-and-network-isolation-boundary.md) and [the network policy ADR](../../adr/0001-egress-through-host-envoy-proxy.md) when considering how the guest reaches the ADB server or the phone's network.
+- Evaluate `C:/code/docker-adb` against native Windows ADB. The local Compose file assumes Linux USB device nodes and udev. Susentorno's Windows host setup uses Docker Desktop's WSL 2 backend.
+- Consult grilling and domain-modeling for decision tickets, and [the test tier guide](../../../testing.md) for acceptance planning.
+
+## Decisions so far
+
+## Not yet specified
+
+- Hardware-specific compatibility cases to include in acceptance after the USB transport and first target device are known.
+- Setup and recovery instructions for the selected service once its ownership and failure modes are known.
+
+## Out of scope
+
+- Shipping the feature during wayfinding. The approved spec is the handoff.
+- USB passthrough into the Windows guest and bootloader flashing with `fastboot.exe`.
