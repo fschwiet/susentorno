@@ -18,6 +18,7 @@ An implementation-ready spec for giving a Windows guest opt-in access through `a
 
 - [Define the Windows guest ADB workflows](issues/01-define-windows-guest-adb-workflows.md) covers device discovery, shell, logcat, APK installation, and file transfer through native `adb.exe`.
 - [Define the ADB isolation boundary](issues/02-define-adb-isolation-boundary.md) grants access by isolation name to one assigned USB phone, confines the ADB container's network access, and makes phone connectivity the operator's responsibility.
+- [Choose the ADB server and device transport](issues/03-choose-adb-server-and-device-transport.md) selects `usbipd-win` on WSL 2 and grants the isolated ADB container one verified USB device.
 
 ## Not yet specified
 
