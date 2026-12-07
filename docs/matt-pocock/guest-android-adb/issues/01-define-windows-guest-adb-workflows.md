@@ -1,6 +1,7 @@
 # Define the Windows guest ADB workflows
 
 Type: grilling
+Status: claimed
 
 ## Question
 
