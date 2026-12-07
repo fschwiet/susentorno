@@ -1,6 +1,7 @@
 # Choose the ADB server and device transport
 
 Type: grilling
+Status: claimed
 Blocked by: 01, 02
 
 ## Question
