@@ -7,9 +7,11 @@ import { assignAndroidDevice, clearAndroidSetup } from '../../src/android/androi
 import { readAndroidAssignment } from '../../src/android/assignment';
 import { envPaths } from '../../src/envPaths';
 import { createRealPowerShellExec } from '../../src/guestSetup/powerShellExec';
+import { queryAdbFirewallRule } from '../../src/hostNetwork/adbFirewallRule';
 import { createHostNetwork } from '../../src/hostNetwork/createHostNetwork';
 import { deleteHostNetwork } from '../../src/hostNetwork/deleteHostNetwork';
 import { detectTakenRanges, findFreeSubnet } from '../../src/hostNetwork/subnetSelection';
+import { getDedicatedNodePath } from '../../src/runHosting/relaunchViaDedicatedNode';
 import { queryRuleFilters } from './queryFirewallRuleFilters';
 
 const ISOLATION_NAME = 'test';
@@ -79,6 +81,38 @@ describe('the ADB firewall rule against real Windows Firewall', () => {
     const second = await assignAndroidDevice(deps(), ISOLATION_NAME, EMULATOR);
     expect(second).toEqual({ ...first, change: 'kept' });
     expect(await adbRules()).toEqual([expected]);
+  });
+
+  it('is checked by run-hosting, which accepts only the rule android-setup creates', async () => {
+    const check = () =>
+      queryAdbFirewallRule(exec, {
+        ruleName: RULE_NAME,
+        adapterAlias: 'vEthernet (susentorno-test-internal)',
+        hostIp,
+        nodePath: getDedicatedNodePath(homedir()),
+      });
+    expect(await check()).toBe('missing');
+    await assignAndroidDevice(deps(), ISOLATION_NAME, EMULATOR);
+    expect(await check()).toBe('scoped');
+
+    for (const change of [
+      '-LocalAddress Any',
+      '-InterfaceAlias Any',
+      '-Program Any',
+      '-LocalPort 15022,15023',
+    ]) {
+      await exec.run(`Set-NetFirewallRule -DisplayName '${RULE_NAME}' ${change}`);
+      expect(await check(), change).toBe('wrongly scoped');
+      await assignAndroidDevice(deps(), ISOLATION_NAME, EMULATOR);
+    }
+    expect(await check()).toBe('scoped');
+
+    // Scoped to an address no guest uses, so it opens nothing while the test runs.
+    await exec.run(
+      `New-NetFirewallRule -DisplayName '${RULE_NAME}' -Direction Inbound -Protocol TCP ` +
+        `-LocalPort 15022 -LocalAddress 192.0.2.1 -Action Allow`,
+    );
+    expect(await check(), 'a second rule with the name').toBe('wrongly scoped');
   });
 
   it('is removed by delete-host-network', async () => {

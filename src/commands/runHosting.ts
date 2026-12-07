@@ -24,6 +24,10 @@ import { createHostNetworkHint, HostNetworkError } from '../hostNetwork/hostNetw
 import { startGateway, type GatewayHandle } from '../runHosting/gateway';
 import { startDnsResponder } from '../runHosting/dnsResponder';
 import { createServiceStack } from '../runHosting/serviceStack';
+import { AdbOptInError, confirmAdbOptIn, type AdbOptIn } from '../android/adbOptIn';
+import { startAdbService } from '../android/adbService';
+import { promptText } from '../cliPrompt';
+import { ADB_SSH_PORT } from '../hostNetwork/adbFirewallRule';
 import { startDhcpServer } from '../runHosting/dhcpServer';
 import { allocateColorPorts } from '../runHosting/allocateColorPorts';
 import { bringUpColor, stopColor } from '../runHosting/colorContainer';
@@ -66,6 +70,8 @@ interface RunHostingOptions {
   refresh: boolean;
   forward: boolean;
   isolationName?: string;
+  android?: boolean;
+  androidPhoneOffline?: boolean;
   upstreamOverride: UpstreamOverride[];
   injectFault?: InjectFault;
   skipAllowList?: boolean;
@@ -111,7 +117,8 @@ export function registerRunHosting(program: Command): void {
         'secret, recreate the container, then watch the policy files and credentials.json — ' +
         'rebuilding the config, reissuing the leaf certificate, and restarting the proxy as ' +
         "they change — while streaming the proxy's tagged access log (each host+handling " +
-        'once). Foreground process; Ctrl-C to stop (leaves the container running).',
+        "once). Foreground process; Ctrl-C to stop (leaves the proxy's container running). " +
+        'ADB access to an assigned Android device is off unless --android is given.',
     )
     .option(
       '--credentials <path>',
@@ -140,6 +147,15 @@ export function registerRunHosting(program: Command): void {
       '--isolation-name <name>',
       'Bind the sandboxed host network created by create-host-network --isolation-name <name> ' +
         'instead of the default one (letters, digits, and hyphens only)',
+    )
+    .option(
+      '--android',
+      'for this run only, let guests on the Internal switch use ADB with the device assigned by ' +
+        'android-setup; asks you to confirm that the device is offline',
+    )
+    .option(
+      '--android-phone-offline',
+      'confirm that the assigned device is offline and will stay so for this run, instead of being asked',
     )
     .option(
       '--upstream-override <sniHost=host:port>',
@@ -189,6 +205,21 @@ export function registerRunHosting(program: Command): void {
             'run-hosting: --isolation-name cannot be combined with --no-forward — ' +
               '--no-forward disables the gateway listener, the DNS responder, and the DHCP ' +
               'server, which are the only consumers of the address --isolation-name selects.',
+          );
+          process.exitCode = 1;
+          return;
+        }
+        if (options.android && !options.forward) {
+          console.error(
+            'run-hosting: --android cannot be combined with --no-forward, which leaves no ' +
+              'guest-facing address to serve ADB on. Drop one of them.',
+          );
+          process.exitCode = 1;
+          return;
+        }
+        if (options.androidPhoneOffline && !options.android) {
+          console.error(
+            'run-hosting: --android-phone-offline does not enable ADB by itself. Add --android, or drop it.',
           );
           process.exitCode = 1;
           return;
@@ -322,6 +353,31 @@ export function registerRunHosting(program: Command): void {
           listenAddresses.push(resolution.address);
         }
 
+        // Before anything binds, so a refusal leaves nothing to undo.
+        let adb: AdbOptIn | null = null;
+        if (options.android && internalNetwork?.found) {
+          try {
+            adb = await confirmAdbOptIn(
+              {
+                paths,
+                isolationName: options.isolationName,
+                network: internalNetwork,
+                homedir: homedir(),
+                phoneOffline: options.androidPhoneOffline === true,
+              },
+              {
+                exec: createRealPowerShellExec(),
+                ask: process.stdin.isTTY ? (question) => promptText(question) : undefined,
+              },
+            );
+          } catch (err) {
+            if (!(err instanceof AdbOptInError)) throw err;
+            console.error(`run-hosting: ${err.message}`);
+            process.exitCode = 1;
+            return;
+          }
+        }
+
         const services = createServiceStack();
         let gateway: GatewayHandle;
         try {
@@ -375,6 +431,30 @@ export function registerRunHosting(program: Command): void {
           console.log(
             `run-hosting: DHCP server listening on ${dnsIp}:67 (router and DNS -> ${dnsIp}, mask ${netmask})`,
           );
+          if (adb) {
+            const { assignment, transport } = adb;
+            try {
+              await services.add(() =>
+                startAdbService(
+                  {
+                    paths,
+                    isolationName: options.isolationName,
+                    assignment,
+                    listenAddress: dnsIp,
+                    report: (line) => console.log(`run-hosting: ${line}`),
+                  },
+                  { transport },
+                ),
+              );
+            } catch (err) {
+              console.error(
+                `run-hosting: failed to start the ADB service on ${dnsIp}:${ADB_SSH_PORT} — ${String(err)}`,
+              );
+              process.exitCode = 1;
+              return;
+            }
+            console.log(`run-hosting: ADB service listening on ${dnsIp}:${ADB_SSH_PORT}`);
+          }
         }
 
         const deps: RunHostingDeps = {

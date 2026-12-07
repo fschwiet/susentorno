@@ -43,6 +43,60 @@ export async function removeAdbFirewallRule(exec: PowerShellExec, ruleName: stri
   }
 }
 
+export type AdbFirewallRuleState = 'scoped' | 'missing' | 'wrongly scoped' | 'unknown';
+
+/**
+ * Whether guests, and nobody else, are admitted to the ADB port. Every rule with the
+ * name has to match, since one that is too wide admits others whatever the rest say.
+ * Needs no elevation.
+ */
+export async function queryAdbFirewallRule(
+  exec: PowerShellExec,
+  { ruleName, adapterAlias, hostIp, nodePath }: AdbFirewallRule,
+): Promise<AdbFirewallRuleState> {
+  // All rules are read and then filtered, because "no match" is otherwise an error,
+  // which would be indistinguishable from a failed query.
+  const result = await exec.run(
+    `try { $ErrorActionPreference = 'Stop'; ` +
+      `$rules = @(Get-NetFirewallRule | Where-Object { $_.DisplayName -eq ${quoteForPowerShell(ruleName)} } | ForEach-Object { ` +
+      `$port = $_ | Get-NetFirewallPortFilter; ` +
+      `[ordered]@{ enabled = "$($_.Enabled)"; direction = "$($_.Direction)"; action = "$($_.Action)"; ` +
+      `protocol = "$($port.Protocol)"; localPort = "$($port.LocalPort)"; ` +
+      `interfaceAlias = "$(($_ | Get-NetFirewallInterfaceFilter).InterfaceAlias)"; ` +
+      `localAddress = "$(($_ | Get-NetFirewallAddressFilter).LocalAddress)"; ` +
+      `program = "$(($_ | Get-NetFirewallApplicationFilter).Program)" } }); ` +
+      `ConvertTo-Json -Compress -InputObject $rules } ` +
+      MUTATION_TRY_CATCH_SUFFIX,
+  );
+  const rules = result.exitCode === 0 ? parseRules(result.stdout) : null;
+  if (!rules) return 'unknown';
+  if (rules.length === 0) return 'missing';
+  const expected = {
+    enabled: 'True',
+    direction: 'Inbound',
+    action: 'Allow',
+    protocol: 'TCP',
+    localPort: String(ADB_SSH_PORT),
+    interfaceAlias: adapterAlias,
+    localAddress: hostIp,
+    program: nodePath,
+  };
+  const matches = (rule: Record<string, unknown>): boolean =>
+    Object.entries(expected).every(
+      ([field, value]) => String(rule[field]).toLowerCase() === value.toLowerCase(),
+    );
+  return rules.every(matches) ? 'scoped' : 'wrongly scoped';
+}
+
+function parseRules(stdout: string): Record<string, unknown>[] | null {
+  try {
+    const parsed: unknown = JSON.parse(stdout);
+    return Array.isArray(parsed) ? (parsed as Record<string, unknown>[]) : null;
+  } catch {
+    return null;
+  }
+}
+
 export type AdbEndpointState = 'down' | 'listening' | 'unknown';
 
 /**
