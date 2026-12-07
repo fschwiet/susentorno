@@ -11,10 +11,12 @@ An implementation-ready spec for giving a Windows guest opt-in access through `a
 - Development takes place inside a susentorno guest without USB. Use the Android Emulator to exercise ADB workflows during development and reserve physical-device acceptance for the host with the USB device attached.
 - The development guest booted its Pixel 6 emulator (Android API 35) with Windows Hypervisor Platform acceleration and ran an ADB shell command through a separate loopback server. Test the guest-facing path with a separate disposable Windows guest on the Internal switch.
 - Start from susentorno's untrusted guest model. Use the existing terms *host*, *guest*, *Internal switch*, *isolation name*, and *network policy*. Consult [the network isolation ADR](../../adr/0003-transparent-interception-and-network-isolation-boundary.md) and [the network policy ADR](../../adr/0001-egress-through-host-envoy-proxy.md) when considering how the guest reaches the ADB server or the phone's network.
-- Evaluate `C:/code/docker-adb` against native Windows ADB. The local Compose file assumes Linux USB device nodes and udev. Susentorno's Windows host setup uses Docker Desktop's WSL 2 backend.
+- Run the ADB server in a dedicated container to isolate it from the host. Evaluate `C:/code/docker-adb` as a starting point. Its Compose file assumes Linux USB device nodes and udev, and susentorno's Windows host setup uses Docker Desktop's WSL 2 backend.
 - Consult grilling and domain-modeling for decision tickets, and [the test tier guide](../../../testing.md) for acceptance planning.
 
 ## Decisions so far
+
+- [Define the Windows guest ADB workflows](issues/01-define-windows-guest-adb-workflows.md) covers device discovery, shell, logcat, APK installation, and file transfer through native `adb.exe`.
 
 ## Not yet specified
 

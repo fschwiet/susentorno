@@ -5,4 +5,4 @@ Blocked by: 01, 02
 
 ## Question
 
-Where should the ADB server run, and how should it reach the selected USB device? Compare native Windows ADB, `C:/code/docker-adb` on the supported Windows and WSL 2 setup, and direct WSL ADB if it meets the isolation contract. Compare USB ownership, server networking, device selection, authorization key storage, client and server compatibility, and what changes when an emulator replaces the physical device during development.
+How should a dedicated ADB server container reach the selected USB device on the supported Windows and WSL 2 setup? Compare adapting `C:/code/docker-adb` with other ways to run the server in a container. Specify USB ownership, device selection, server networking, permitted mounts, required privileges, authorization key storage, client and server compatibility, and what changes when an emulator replaces the physical device during development.
