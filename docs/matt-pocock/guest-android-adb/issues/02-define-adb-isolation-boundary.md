@@ -1,6 +1,7 @@
 # Define the ADB isolation boundary
 
 Type: grilling
+Status: claimed
 
 ## Question
 
