@@ -21,6 +21,7 @@ An implementation-ready spec for giving a Windows guest opt-in access through `a
 - [Choose the ADB server and device transport](issues/03-choose-adb-server-and-device-transport.md) selects `usbipd-win` on WSL 2 and grants the isolated ADB container one verified USB device.
 - [Choose how the guest reaches the ADB server](issues/04-choose-guest-adb-connection.md) uses guest-initiated SSH to the fixed ADB relay and explicit server selection on a separate loopback port.
 - [Define how ADB access is enabled and revoked](issues/05-define-adb-lifecycle.md) requires opt-in per hosting run, offers integrated and standalone guest provisioning, and cuts device access on unplug or hosting shutdown.
+- [Define emulator-backed acceptance from a development guest](issues/06-define-emulator-acceptance.md) sets an opt-in `guest` test with an accelerated Android Emulator and one disposable Windows guest.
 
 ## Not yet specified
 
