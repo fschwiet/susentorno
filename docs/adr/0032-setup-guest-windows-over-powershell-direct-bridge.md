@@ -10,6 +10,6 @@ The command never reaches the guest over the network it is configuring, so it us
 
 ## Consequences
 
-- VM share credentials follow the same rule: they are written in the guest through the native Credential Manager API, never `cmdkey /pass:`.
+- VM share credentials follow the same rule: they are written in the guest through the native Credential Manager API, never as a `cmdkey` argument.
 - The bridge ships outside every VM-share template directory, so `update-shares` never weaves it into a guest share.
 - The guest-tier harness drives the guest through the same executor.
