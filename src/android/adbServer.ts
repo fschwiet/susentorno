@@ -1,19 +1,19 @@
 import { randomBytes } from 'node:crypto';
-import { dirname } from 'node:path';
 import type { Duplex } from 'node:stream';
 import type { EnvPaths } from '../envPaths';
+import { adbContainerLabels, removeAdbContainer } from './adbContainers';
+import { trackAdbDevice, type AdbDeviceState } from './adbDeviceTracker';
 import { adbHostRequest } from './adbHostRequest';
 import { adbImageName } from './adbTools';
 import { AdbToolsError } from './adbToolsError';
-import { writeAdbKeyFiles, type AndroidAssignment, type AssignedDevice } from './assignment';
+import { writeAdbKeyFiles, type AndroidAssignment } from './assignment';
 import { openContainerStream } from './containerStream';
-import type { DeviceNodeGrant, DeviceTransport } from './deviceTransport';
+import {
+  DeviceUnavailableError,
+  type DeviceNodeGrant,
+  type DeviceTransport,
+} from './deviceTransport';
 import { realDockerCli, type DockerCli } from './dockerCli';
-
-/** On every ADB container: the directory that owns the environment, as on the proxy's containers. */
-export const ENVIRONMENT_LABEL = 'susentorno.environment';
-/** On ADB containers only: the assigned device, so cleanup can find both after a killed run. */
-export const ADB_DEVICE_LABEL = 'susentorno.adb-device';
 
 const CONTAINER_USER = '65532:65532';
 const CONTAINER_KEY_DIR = '/home/nonroot/.android';
@@ -21,7 +21,7 @@ const SERVER_RELAY = ['/nodejs/bin/node', '/opt/susentorno/serverRelay.mjs'];
 
 const READY_DEADLINE_MS = 20_000;
 const READY_RETRY_MS = 250;
-/** How long after losing the device to wait for Docker to report that the server exited. */
+/** How long after losing the device or the server to wait for Docker to report an exit. */
 const EXIT_REPORT_GRACE_MS = 2000;
 
 export interface AdbServerOptions {
@@ -29,6 +29,8 @@ export interface AdbServerOptions {
   isolationName: string | undefined;
   assignment: AndroidAssignment;
   transport: DeviceTransport;
+  /** Called with what the server says about the device, each time it says anything. */
+  onDeviceState?: (state: AdbDeviceState) => void;
 }
 
 /** Why a server ended by itself: its device went away, or the server or container stopped. */
@@ -51,11 +53,12 @@ export interface AdbServer {
 /**
  * Acquires the device, starts a confined container for it, and connects the two.
  * Resolves once the server answers through the relay, which can be just before it
- * lists the device. Throws DeviceUnavailableError when the device is absent and
- * AdbToolsError when the image is missing, leaving nothing behind either way.
+ * lists the device. Throws DeviceUnavailableError when the device is absent or goes
+ * away meanwhile, and then leaves nothing behind. Any other error is a fault, and says
+ * so if the container could not be removed.
  */
 export async function startAdbServer(
-  { paths, isolationName, assignment, transport }: AdbServerOptions,
+  { paths, isolationName, assignment, transport, onDeviceState = () => {} }: AdbServerOptions,
   docker: DockerCli = realDockerCli,
 ): Promise<AdbServer> {
   const image = adbImageName();
@@ -66,6 +69,8 @@ export async function startAdbServer(
   }
 
   const device = await transport.acquire();
+  let lostReason: string | undefined;
+  void device.lost.then((reason) => (lostReason = reason));
   const name = `susentorno-adb-${randomBytes(6).toString('hex')}`;
   const connections = new Set<Duplex>();
   const open = (program: readonly string[]): Duplex => {
@@ -77,20 +82,20 @@ export async function startAdbServer(
   const close = async (): Promise<void> => {
     for (const stream of connections) stream.destroy();
     try {
-      await removeContainer(docker, name);
+      await removeAdbContainer(docker, name);
     } finally {
       await device.release();
     }
   };
 
   try {
+    const labels = adbContainerLabels(paths, isolationName, assignment.device);
     const run = await docker([
       'run',
       '--detach',
       ...['--name', name],
-      ...['--label', `${ENVIRONMENT_LABEL}=${dirname(paths.root)}`],
-      ...['--label', `${ADB_DEVICE_LABEL}=${deviceLabel(assignment.device)}`],
-      ...confinement(writeAdbKeyFiles(paths, isolationName, assignment), device.grant),
+      ...Object.entries(labels).flatMap(([label, value]) => ['--label', `${label}=${value}`]),
+      ...confinement(prepareKeyDir(paths, isolationName, assignment), device.grant),
       image,
     ]);
     if (run.exitCode !== 0) {
@@ -98,17 +103,35 @@ export async function startAdbServer(
     }
     const exited = waitForExit(docker, name);
     await waitUntilAnswering(() => open(SERVER_RELAY), exited);
+    const silent = trackAdbDevice(open(SERVER_RELAY), onDeviceState);
     device.connect(open);
     return {
       containerId: run.stdout.trim(),
       openConnection: () => open(SERVER_RELAY),
-      ended: waitForEnd(device.lost, exited),
+      ended: waitForEnd(device.lost, exited, silent),
       close,
     };
   } catch (error) {
-    // The first failure explains more than a cleanup that fails after it.
-    await close().catch(() => {});
+    // Read before closing, which lets go of the device and so looks like losing it.
+    const lostFirst = lostReason;
+    try {
+      await close();
+    } catch (cleanupError) {
+      const reason = `${(error as Error).message}; then ${(cleanupError as Error).message}`;
+      throw new Error(reason, { cause: cleanupError });
+    }
+    if (lostFirst !== undefined) throw new DeviceUnavailableError(lostFirst, { cause: error });
     throw error;
+  }
+}
+
+function prepareKeyDir(...args: Parameters<typeof writeAdbKeyFiles>): string {
+  try {
+    return writeAdbKeyFiles(...args);
+  } catch (error) {
+    throw new Error(`could not write the ADB key files: ${(error as Error).message}`, {
+      cause: error,
+    });
   }
 }
 
@@ -137,27 +160,45 @@ function confinement(keyDir: string, grant: DeviceNodeGrant | undefined): string
   ];
 }
 
-function deviceLabel(device: AssignedDevice): string {
-  return device.kind === 'usb' ? `usb:${device.serial}` : `emulator:${device.host}:${device.port}`;
-}
-
 /** Resolves with the reason once the container is no longer running. Never rejects. */
 async function waitForExit(docker: DockerCli, name: string): Promise<string> {
   const wait = await docker(['wait', name]);
   if (wait.exitCode !== 0) return `lost track of the ADB container: ${wait.stderr.trim()}`;
+  const code = wait.stdout.trim();
+  // A client asked it to stop, and what it logs about that explains nothing.
+  if (code === '0') return 'the ADB server exited, as it does after adb kill-server';
   const logs = await docker(['logs', '--tail', '5', name]);
   const detail = `${logs.stdout}\n${logs.stderr}`.trim();
-  return `the ADB server exited with code ${wait.stdout.trim()}${detail && `: ${detail}`}`;
+  return `the ADB server exited with code ${code}${detail && `: ${detail}`}`;
 }
 
-/** A server that exits also drops its device, so a lost device is blamed only if the server outlives it. */
-async function waitForEnd(lost: Promise<string>, exited: Promise<string>): Promise<AdbServerEnd> {
-  const serverEnd = exited.then((detail): AdbServerEnd => ({ component: 'server', detail }));
-  const deviceEnd = lost.then(async (detail): Promise<AdbServerEnd> => {
-    await new Promise((resolve) => setTimeout(resolve, EXIT_REPORT_GRACE_MS));
-    return { component: 'device', detail };
-  });
-  return Promise.race([serverEnd, deviceEnd]);
+/**
+ * A server that exits also drops its device and stops reporting, so either of those is
+ * blamed only if Docker reports no exit, and the device only if the server outlives it.
+ */
+async function waitForEnd(
+  lost: Promise<string>,
+  exited: Promise<string>,
+  silent: Promise<void>,
+): Promise<AdbServerEnd> {
+  const grace = () => new Promise((resolve) => setTimeout(resolve, EXIT_REPORT_GRACE_MS));
+  const silentEnd: AdbServerEnd = {
+    component: 'server',
+    detail: 'the ADB server stopped reporting its device',
+  };
+  let isSilent = false;
+  return Promise.race([
+    exited.then((detail): AdbServerEnd => ({ component: 'server', detail })),
+    silent.then(async () => {
+      isSilent = true;
+      await grace();
+      return silentEnd;
+    }),
+    lost.then(async (detail): Promise<AdbServerEnd> => {
+      await grace();
+      return isSilent ? silentEnd : { component: 'device', detail };
+    }),
+  ]);
 }
 
 async function waitUntilAnswering(open: () => Duplex, exited: Promise<string>): Promise<void> {
@@ -177,12 +218,5 @@ async function waitUntilAnswering(open: () => Duplex, exited: Promise<string>): 
       }
     }
     await new Promise((resolve) => setTimeout(resolve, READY_RETRY_MS));
-  }
-}
-
-async function removeContainer(docker: DockerCli, name: string): Promise<void> {
-  const removed = await docker(['rm', '--force', '--volumes', name]);
-  if (removed.exitCode !== 0 && !/no such container/i.test(removed.stderr)) {
-    throw new Error(`could not remove the ADB container ${name}: ${removed.stderr.trim()}`);
   }
 }

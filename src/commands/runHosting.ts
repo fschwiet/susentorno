@@ -25,6 +25,7 @@ import { startGateway, type GatewayHandle } from '../runHosting/gateway';
 import { startDnsResponder } from '../runHosting/dnsResponder';
 import { createServiceStack } from '../runHosting/serviceStack';
 import { AdbOptInError, confirmAdbOptIn, type AdbOptIn } from '../android/adbOptIn';
+import { removeLeftoverAdbContainers } from '../android/adbContainers';
 import { startAdbService } from '../android/adbService';
 import { promptText } from '../cliPrompt';
 import { ADB_SSH_PORT } from '../hostNetwork/adbFirewallRule';
@@ -454,6 +455,17 @@ export function registerRunHosting(program: Command): void {
               return;
             }
             console.log(`run-hosting: ADB service listening on ${dnsIp}:${ADB_SSH_PORT}`);
+          }
+        }
+        if (!adb) {
+          // The ADB service does this itself. Without it, a killed run's container would
+          // keep its hold on the device. Not a reason to stop hosting.
+          try {
+            await removeLeftoverAdbContainers(paths, options.isolationName);
+          } catch (err) {
+            console.error(
+              `run-hosting: could not clean up after an earlier --android run: ${(err as Error).message}`,
+            );
           }
         }
 

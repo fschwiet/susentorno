@@ -27,9 +27,16 @@ export interface AcquiredDevice {
 
 /** How the assigned device reaches the container. The server, host relay, and confinement do not depend on it. */
 export interface DeviceTransport {
-  /** Throws DeviceUnavailableError when the assigned device is not there. */
+  /**
+   * Throws DeviceUnavailableError when the assigned device is not there, and
+   * DeviceUnverifiedError when what is there may not be it. Both leave nothing held, are
+   * tried again for as long as it takes, and never count as a failure. Any other error does.
+   */
   acquire(): Promise<AcquiredDevice>;
 }
 
 /** The assigned device is absent, which is expected and is not a fault in the service. */
 export class DeviceUnavailableError extends Error {}
+
+/** Something is connected, but it could not be shown to be the assigned device. */
+export class DeviceUnverifiedError extends DeviceUnavailableError {}

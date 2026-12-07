@@ -190,6 +190,7 @@ describe('the container', () => {
     expect(HostConfig.RestartPolicy.Name).toBe('no');
     expect(Config.Labels).toMatchObject({
       'susentorno.environment': dirname(paths.root),
+      'susentorno.adb-isolation': 'isolation-test',
       'susentorno.adb-device': `emulator:127.0.0.1:${stub.port}`,
     });
   });
@@ -312,9 +313,10 @@ describe('the end of an ADB server', () => {
     // Holds the connection open: the server reports device changes until the client leaves.
     stream.write('0012host:track-devices');
     await once(stream, 'data');
-    expect(await relays()).toBe(1);
+    // The server's own report on its device holds the other one.
+    expect(await relays()).toBe(2);
     stream.destroy();
-    await expect.poll(relays, { timeout: 10_000 }).toBe(0);
+    await expect.poll(relays, { timeout: 10_000 }).toBe(1);
   });
 
   it('reports a lost device, and closing removes the container', async () => {

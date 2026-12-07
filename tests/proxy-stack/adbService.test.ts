@@ -81,8 +81,16 @@ afterAll(async () => {
   expect(left).toEqual([]);
 });
 
+/** Waits for a line after the first `from`, and returns how many there are up to it. */
+const reaches = async (state: string, from = 0): Promise<number> => {
+  const index = () => reports.findIndex((line, i) => i >= from && line.startsWith(state));
+  await expect.poll(index, { timeout: 30_000 }).toBeGreaterThanOrEqual(from);
+  return index() + 1;
+};
+
+// The stub asks for approval each time, as a phone does when it first sees the key.
 it('lists the device through an SSH forward', async () => {
-  await expect.poll(() => reports.length, { timeout: 30_000 }).toBe(1);
+  await reaches('ADB ready');
   await expect
     .poll(async () => adbHostRequest(await forward(), 'host:devices'), { timeout: 15_000 })
     .toBe('emulator-5554\tdevice\n');
@@ -104,8 +112,48 @@ it('carries a large transfer unchanged to a client that stops reading for a whil
   expect(reply.subarray(4).equals(BULK)).toBe(true);
 });
 
+const listsDevice = () =>
+  expect
+    .poll(async () => adbHostRequest(await forward(), 'host:devices').catch(String), {
+      timeout: 15_000,
+    })
+    .toBe('emulator-5554\tdevice\n');
+
+it('replaces a server that a client stopped', async () => {
+  const [before] = await ownContainers();
+  const count = reports.length;
+  const channel = await forward();
+  channel.on('error', () => {});
+  channel.write('0009host:kill');
+  const failed = await reaches('ADB service failed, retrying', count);
+  expect(reports[count]).toContain('the ADB server exited');
+  await reaches('ADB ready', failed);
+  const after = await ownContainers();
+  expect(after).toHaveLength(1);
+  expect(after).not.toContain(before);
+  await listsDevice();
+});
+
+it('replaces the container when the device drops, and waits for approval if it is asked for', async () => {
+  const [before] = await ownContainers();
+  const count = reports.length;
+  stub.approve(false);
+  stub.disconnect();
+  const waiting = await reaches('ADB waiting for phone', count);
+  expect(await ownContainers()).not.toContain(before);
+  const asking = await reaches('ADB awaiting authorization', waiting);
+  expect(await adbHostRequest(await forward(), 'host:devices')).toBe(
+    'emulator-5554\tunauthorized\n',
+  );
+  stub.approve(true);
+  await reaches('ADB ready', asking);
+  await listsDevice();
+  expect(await ownContainers()).toHaveLength(1);
+});
+
 it('closes an active forward and removes the container when it is closed', async () => {
   expect(await ownContainers()).toHaveLength(1);
+  const before = [...reports];
   const channel = await forward();
   // Holds the connection open: the server reports device changes until the client leaves.
   channel.write('0012host:track-devices');
@@ -114,5 +162,5 @@ it('closes an active forward and removes the container when it is closed', async
   await service.close();
   await disconnected;
   expect(await ownContainers()).toEqual([]);
-  expect(reports).toHaveLength(1);
+  expect(reports).toEqual(before);
 });

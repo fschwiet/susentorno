@@ -4,53 +4,127 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough, type Duplex } from 'node:stream';
 import ssh2, { type Client, type ClientChannel } from 'ssh2';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AdbServer, AdbServerEnd } from '../../../src/android/adbServer';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { AdbDeviceState } from '../../../src/android/adbDeviceTracker';
+import type { AdbServer, AdbServerEnd, AdbServerOptions } from '../../../src/android/adbServer';
 import { startAdbService, type AdbService } from '../../../src/android/adbService';
-import { saveAndroidAssignment, type AndroidAssignment } from '../../../src/android/assignment';
-import { DeviceUnavailableError } from '../../../src/android/deviceTransport';
+import {
+  saveAndroidAssignment,
+  type AndroidAssignment,
+  type AssignedDevice,
+} from '../../../src/android/assignment';
+import {
+  DeviceUnavailableError,
+  DeviceUnverifiedError,
+} from '../../../src/android/deviceTransport';
 import { envPaths } from '../../../src/envPaths';
 
 const EMULATOR = { kind: 'emulator', host: '127.0.0.1', port: 5555 } as const;
+const MINUTE = 60_000;
 
 let cwd: string;
 let assignment: AndroidAssignment;
-let service: AdbService;
+let service: AdbService | undefined;
 let reports: string[];
 let client: Client | undefined;
+let clock: ReturnType<typeof manualClock>;
+let host: ReturnType<typeof fakeHost>;
 
 beforeEach(() => {
   cwd = mkdtempSync(join(tmpdir(), 'susentorno-adb-service-'));
   mkdirSync(envPaths(cwd).root);
-  assignment = saveAndroidAssignment(envPaths(cwd), 'test', EMULATOR).assignment;
   reports = [];
+  clock = manualClock();
+  host = fakeHost();
 });
 afterEach(async () => {
   client?.destroy();
   client = undefined;
-  await service.close();
+  await service?.close();
+  service = undefined;
   rmSync(cwd, { recursive: true, force: true });
 });
 
-/** A server that echoes, whose end and cleanup the test controls. */
-function fakeServer() {
-  const relays = new Set<Duplex>();
-  let end: (reason: AdbServerEnd) => void;
-  const ended = new Promise<AdbServerEnd>((resolve) => (end = resolve));
-  const server: AdbServer = {
-    containerId: 'fake',
-    openConnection() {
-      const relay = new PassThrough();
-      relays.add(relay);
-      return relay;
-    },
-    ended,
-    close: vi.fn(async () => relays.forEach((relay) => relay.destroy())),
-  };
-  return { server, end: end! };
+/** Lets everything that does not wait for the clock happen. */
+async function settle(): Promise<void> {
+  for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve));
 }
 
-async function start(startServer: () => Promise<AdbServer>): Promise<void> {
+/** Time passes only when the test says so. */
+function manualClock() {
+  let now = 0;
+  const pending = new Set<{ at: number; callback: () => void }>();
+  return {
+    after(delayMs: number, callback: () => void) {
+      const timer = { at: now + delayMs, callback };
+      pending.add(timer);
+      return () => void pending.delete(timer);
+    },
+    async advance(ms: number) {
+      const end = now + ms;
+      for (;;) {
+        await settle();
+        const [next] = [...pending].filter(({ at }) => at <= end).sort((a, b) => a.at - b.at);
+        if (!next) break;
+        pending.delete(next);
+        now = next.at;
+        next.callback();
+      }
+      now = end;
+      await settle();
+    },
+  };
+}
+
+/** A machine with a device and Docker, whose condition the test sets. */
+function fakeHost() {
+  const state = {
+    /** What the next attempt to start a server meets, besides a working device. */
+    problem: undefined as Error | undefined,
+    /** What a new server says about its device at once. */
+    deviceState: 'ready' as AdbDeviceState | undefined,
+    closeProblem: undefined as Error | undefined,
+    cleanupProblem: undefined as Error | undefined,
+    /** Holds back a server that is starting. */
+    gate: Promise.resolve(),
+    /** Starts, closes, and cleanups, in order. */
+    events: [] as string[],
+    starts: () => state.events.filter((event) => event === 'start').length,
+    say: (_state: AdbDeviceState): void => {},
+    end: (_end: AdbServerEnd): void => {},
+    async startServer({ onDeviceState }: AdbServerOptions): Promise<AdbServer> {
+      state.events.push('start');
+      await state.gate;
+      if (state.problem) throw state.problem;
+      const relays = new Set<Duplex>();
+      state.say = onDeviceState!;
+      if (state.deviceState) onDeviceState!(state.deviceState);
+      return {
+        containerId: 'fake',
+        // Echoes.
+        openConnection() {
+          const relay = new PassThrough();
+          relays.add(relay);
+          return relay;
+        },
+        ended: new Promise((resolve) => (state.end = resolve)),
+        async close() {
+          state.events.push('close');
+          relays.forEach((relay) => relay.destroy());
+          if (state.closeProblem) throw state.closeProblem;
+        },
+      };
+    },
+    async removeLeftovers() {
+      state.events.push('clean up');
+      if (state.cleanupProblem) throw state.cleanupProblem;
+    },
+  };
+  return state;
+}
+
+async function start(device: AssignedDevice = EMULATOR): Promise<void> {
+  assignment = saveAndroidAssignment(envPaths(cwd), 'test', device).assignment;
   service = await startAdbService(
     {
       paths: envPaths(cwd),
@@ -62,9 +136,12 @@ async function start(startServer: () => Promise<AdbServer>): Promise<void> {
     },
     {
       transport: { acquire: () => Promise.reject(new Error('the fake server needs no device')) },
-      startServer,
+      startServer: host.startServer,
+      removeLeftovers: host.removeLeftovers,
+      clock,
     },
   );
+  await settle();
 }
 
 async function forward(): Promise<ClientChannel> {
@@ -73,7 +150,7 @@ async function forward(): Promise<ClientChannel> {
     client.on('error', () => {});
     client.connect({
       host: '127.0.0.1',
-      port: service.port,
+      port: service!.port,
       username: 'guest',
       privateKey: assignment.forwardingKey.privateKey,
     });
@@ -86,94 +163,340 @@ async function forward(): Promise<ClientChannel> {
   });
 }
 
-const reported = (text: string) =>
-  expect.poll(() => reports.join('\n'), { timeout: 2000 }).toContain(text);
+const STATES =
+  /waiting for phone|phone unverified|awaiting authorization|ready|service failed, retrying|service stopped/;
+/** The state named first in each line printed so far. */
+const states = () => reports.map((line) => STATES.exec(line)?.[0] ?? line);
 
-describe('the ADB service', () => {
-  it('refuses channels until the server runs, then carries them', async () => {
-    const { server } = fakeServer();
-    let started: (server: AdbServer) => void;
-    await start(() => new Promise((resolve) => (started = resolve)));
+const serverExit = (): AdbServerEnd => ({
+  component: 'server',
+  detail: 'the ADB server exited with code 0',
+});
+const deviceLoss = (): AdbServerEnd => ({ component: 'device', detail: 'it was unplugged' });
+
+/** Lets a server that is up end, and the clock run until the next one is. */
+async function failAndRestart(): Promise<void> {
+  const before = host.starts();
+  host.end(serverExit());
+  for (let waited = 0; host.starts() === before; waited += 500) {
+    expect(waited).toBeLessThan(2 * MINUTE);
+    await clock.advance(500);
+  }
+}
+
+describe('what the ADB service reports', () => {
+  it.each([
+    ['a missing device', new DeviceUnavailableError('no answer'), 'waiting for phone', /Reconnect/],
+    ['an unverified one', new DeviceUnverifiedError('two match'), 'phone unverified', /Reconnect/],
+    ['a fault', new Error('no container'), 'service failed, retrying', /No action is needed yet/],
+  ])('names %s, the assignment, and what to do', async (_case, problem, state, action) => {
+    host.problem = problem;
+    await start({ kind: 'usb', serial: 'SERIAL1' });
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toContain(state);
+    expect(reports[0]).toContain('USB phone SERIAL1');
+    expect(reports[0]).toContain(problem.message);
+    expect(reports[0]).toMatch(action);
+  });
+
+  it('asks for approval, then says when the device is ready', async () => {
+    host.deviceState = 'not answering';
+    await start();
+    expect(reports).toEqual([]);
+    host.say('unauthorized');
+    host.say('ready');
+    expect(states()).toEqual(['awaiting authorization', 'ready']);
+    expect(reports[0]).toMatch(/emulator at 127\.0\.0\.1:5555.*approve/);
+    expect(reports[1]).toContain('emulator at 127.0.0.1:5555');
+  });
+
+  it('follows approval that is withdrawn', async () => {
+    await start();
+    host.say('unauthorized');
+    expect(states()).toEqual(['ready', 'awaiting authorization']);
+  });
+
+  it('prints one line for a state however often it recurs', async () => {
+    host.problem = new DeviceUnavailableError('no answer');
+    await start();
+    await clock.advance(10 * MINUTE);
+    expect(host.starts()).toBeGreaterThan(10);
+    expect(states()).toEqual(['waiting for phone']);
+
+    host.problem = undefined;
+    await clock.advance(MINUTE);
+    host.say('ready');
+    host.say('not answering');
+    host.say('ready');
+    expect(states()).toEqual(['waiting for phone', 'ready']);
+  });
+
+  it('prints nothing a guest could use to control the terminal', async () => {
+    await start();
+    host.end({
+      component: 'server',
+      detail: `exited: \u001b[2J\r\n\u009b31mfake line ${'x'.repeat(5000)}`,
+    });
+    await settle();
+    expect(reports.at(-1)).toContain('exited:');
+    expect(reports.join('')).not.toMatch(/\p{Cc}/u);
+    expect(Math.max(...reports.map((line) => line.length))).toBeLessThan(1000);
+  });
+});
+
+describe('access through the ADB service', () => {
+  it('is refused until the server runs, then carried', async () => {
+    let open!: () => void;
+    host.gate = new Promise((resolve) => (open = resolve));
+    await start();
     await expect(forward()).rejects.toThrow(/Channel open failure/);
 
-    started!(server);
-    await reported('emulator at 127.0.0.1:5555');
+    open();
+    await settle();
     const channel = await forward();
     channel.write('hello');
     expect(String((await once(channel, 'data'))[0])).toBe('hello');
   });
 
+  it('reaches a server whose device awaits approval, so the guest can see that', async () => {
+    host.deviceState = 'unauthorized';
+    await start();
+    (await forward()).destroy();
+  });
+
   it.each([
-    ['a missing device', new DeviceUnavailableError('could not connect to the emulator')],
-    ['a server that does not start', new Error('could not start the ADB container')],
-  ])('reports %s, keeps listening, and refuses channels', async (_case, error) => {
-    await start(() => Promise.reject(error));
-    await reported(error.message);
+    ['device', deviceLoss(), 'waiting for phone'],
+    ['server', serverExit(), 'service failed, retrying'],
+  ])('closes when the %s is lost, and returns in the same run', async (_case, end, state) => {
+    await start();
+    const channel = await forward();
+    channel.resume();
+    const closed = once(channel, 'close');
+    host.problem = new DeviceUnavailableError('no answer');
+    host.end(end);
+    await closed;
+    await settle();
+    expect(reports.at(-1)).toContain(end.detail);
+    expect(reports.at(-1)).toContain(state);
     await expect(forward()).rejects.toThrow(/Channel open failure/);
+
+    host.problem = undefined;
+    await clock.advance(MINUTE);
+    expect(reports.at(-1)).toContain('ready');
+    (await forward()).destroy();
+  });
+});
+
+describe('a lost device', () => {
+  it('has its container removed before the next attempt', async () => {
+    await start();
+    host.end(deviceLoss());
+    await clock.advance(MINUTE);
+    expect(host.events).toEqual(['clean up', 'start', 'close', 'start']);
+  });
+
+  it('is not attached again while its container may remain', async () => {
+    await start();
+    host.closeProblem = new Error('could not remove the ADB container x');
+    host.cleanupProblem = new Error('could not look for ADB containers');
+    host.end(deviceLoss());
+    await clock.advance(5_000);
+    expect(host.starts()).toBe(1);
+    expect(reports.at(-1)).toContain('service failed, retrying');
+    expect(reports.at(-1)).toContain('could not remove the ADB container x');
+
+    host.closeProblem = host.cleanupProblem = undefined;
+    await clock.advance(MINUTE);
+    expect(host.starts()).toBe(2);
+    expect(host.events.slice(-2)).toEqual(['clean up', 'start']);
+    expect(reports.at(-1)).toContain('ready');
+  });
+
+  it('includes one that stays connected without answering', async () => {
+    await start();
+    host.say('not answering');
+    host.deviceState = 'not answering';
+    await clock.advance(20_000);
+    expect(host.starts()).toBe(1);
+    await clock.advance(MINUTE);
+    expect(host.starts()).toBeGreaterThan(1);
+    expect(states()).toEqual(['ready', 'waiting for phone']);
+    expect(reports.at(-1)).toContain('does not answer');
+
+    host.deviceState = 'ready';
+    await clock.advance(MINUTE);
+    expect(reports.at(-1)).toContain('ready');
+  });
+});
+
+describe('a failing service', () => {
+  it('is restarted 5 times with increasing delay, then stops and names the failure', async () => {
+    host.problem = new Error('could not start the ADB container: no space');
+    await start();
+    const delays: number[] = [];
+    while (host.starts() < 6) {
+      const before = host.starts();
+      let waited = 0;
+      while (host.starts() === before) {
+        await clock.advance(500);
+        waited += 500;
+        expect(waited).toBeLessThan(5 * MINUTE);
+      }
+      delays.push(waited);
+    }
+    expect(delays).toHaveLength(5);
+    expect(delays).toEqual([...new Set(delays)].sort((a, b) => a - b));
+
+    expect(states()).toEqual(['service failed, retrying', 'service stopped']);
+    expect(reports[1]).toContain('emulator at 127.0.0.1:5555');
+    expect(reports[1]).toContain('could not start the ADB container: no space');
+    expect(reports[1]).toMatch(/restart run-hosting with --android/);
+
+    // Even if the cause goes away.
+    host.problem = undefined;
+    await clock.advance(60 * MINUTE);
+    expect(host.starts()).toBe(6);
+    expect(reports).toHaveLength(2);
     await expect(forward()).rejects.toThrow(/Channel open failure/);
   });
 
-  it.each(['device', 'server'] as const)(
-    'closes active forwards and the server when the %s ends, and keeps listening',
-    async (component) => {
-      const { server, end } = fakeServer();
-      await start(async () => server);
-      await reported('emulator at');
-      const channel = await forward();
-      channel.resume();
-      const closed = once(channel, 'close');
-      end({ component, detail: 'it went away' });
-      await closed;
-      await reported('it went away');
-      expect(server.close).toHaveBeenCalledTimes(1);
-      await expect(forward()).rejects.toThrow(/Channel open failure/);
-    },
-  );
-
-  it('prints nothing a guest could use to control the terminal', async () => {
-    const { server, end } = fakeServer();
-    await start(async () => server);
-    end({
-      component: 'server',
-      detail: `exited: \u001b[2J\r\n\u009b31mfake line ${'x'.repeat(5000)}`,
-    });
-    await reported('exited:');
-    expect(reports.join('')).not.toMatch(/\p{Cc}/u);
-    expect(Math.max(...reports.map((line) => line.length))).toBeLessThan(1000);
+  it('counts servers that start and then exit, as after adb kill-server', async () => {
+    host.deviceState = undefined;
+    await start();
+    for (let i = 0; i < 5; i++) {
+      host.say('ready');
+      await failAndRestart();
+    }
+    host.say('ready');
+    host.end(serverExit());
+    await settle();
+    expect(reports.at(-1)).toContain('service stopped');
+    expect(reports.at(-1)).toContain('the ADB server exited with code 0');
+    expect(host.events.at(-1)).toBe('close');
   });
 
+  it('gets its 5 restarts back after 5 minutes in ready', async () => {
+    host.deviceState = undefined;
+    await start();
+    for (let i = 0; i < 5; i++) await failAndRestart();
+    host.say('ready');
+    await clock.advance(5 * MINUTE);
+    for (let i = 0; i < 5; i++) await failAndRestart();
+    expect(reports.join('\n')).not.toContain('service stopped');
+    host.end(serverExit());
+    await settle();
+    expect(reports.at(-1)).toContain('service stopped');
+  });
+
+  it.each([
+    ['less than 5 minutes in ready', ['ready']],
+    ['time awaiting approval', ['unauthorized']],
+    ['time in ready with a gap', ['ready', 'not answering', 'ready']],
+    ['time in ready before approval was withdrawn', ['ready', 'unauthorized', 'ready']],
+  ] as [string, AdbDeviceState[]][])('does not get them back for %s', async (_case, said) => {
+    host.deviceState = undefined;
+    await start();
+    for (let i = 0; i < 5; i++) await failAndRestart();
+    const share = said[0] === 'unauthorized' ? 10 * MINUTE : 5 * MINUTE - 20_000 * said.length;
+    for (const state of said) {
+      host.say(state);
+      await clock.advance(state === 'not answering' ? 1000 : share);
+    }
+    host.end(serverExit());
+    await settle();
+    expect(reports.at(-1)).toContain('service stopped');
+  });
+
+  it('never counts a missing, unverified, lost, or unapproved device, nor forgets failures over one', async () => {
+    host.deviceState = undefined;
+    await start();
+    for (let i = 0; i < 4; i++) await failAndRestart();
+
+    for (let i = 0; i < 20; i++) {
+      host.say(i % 2 ? 'ready' : 'unauthorized');
+      host.end(deviceLoss());
+      await clock.advance(5_000);
+    }
+    for (const problem of [new DeviceUnavailableError('gone'), new DeviceUnverifiedError('who')]) {
+      host.problem = problem;
+      host.end(deviceLoss());
+      await clock.advance(30 * MINUTE);
+    }
+    host.problem = undefined;
+    await clock.advance(MINUTE);
+    await failAndRestart();
+    expect(reports.join('\n')).not.toContain('service stopped');
+    host.end(serverExit());
+    await settle();
+    expect(reports.at(-1)).toContain('service stopped');
+  });
+});
+
+describe('what a killed run left behind', () => {
+  it('is removed before the device is touched, even if the device is missing', async () => {
+    host.problem = new DeviceUnavailableError('no answer');
+    await start();
+    await clock.advance(MINUTE);
+    expect(host.events.slice(0, 2)).toEqual(['clean up', 'start']);
+    expect(host.events.filter((event) => event === 'clean up')).toHaveLength(1);
+  });
+
+  it('keeps the device from being attached until it is removed', async () => {
+    host.cleanupProblem = new Error('could not look for ADB containers: no daemon');
+    await start();
+    expect(host.starts()).toBe(0);
+    expect(reports[0]).toContain('service failed, retrying');
+    expect(reports[0]).toContain('no daemon');
+    host.cleanupProblem = undefined;
+    await clock.advance(MINUTE);
+    expect(states()).toEqual(['service failed, retrying', 'ready']);
+  });
+});
+
+describe('closing the ADB service', () => {
   it('closes forwards, the listener, and the server, and does not call that a fault', async () => {
-    const { server } = fakeServer();
-    await start(async () => server);
-    await reported('emulator at');
+    await start();
     (await forward()).resume();
     const disconnected = once(client!, 'close');
     const before = [...reports];
-    await service.close();
+    await service!.close();
     await disconnected;
-    expect(server.close).toHaveBeenCalledTimes(1);
+    expect(host.events).toEqual(['clean up', 'start', 'close']);
     expect(reports).toEqual(before);
     client = undefined;
     await expect(forward()).rejects.toThrow(/ECONNREFUSED/);
   });
 
   it('closes a server that was still starting', async () => {
-    const { server } = fakeServer();
-    let started: (server: AdbServer) => void;
-    await start(() => new Promise((resolve) => (started = resolve)));
-    const closing = service.close();
-    started!(server);
+    let open!: () => void;
+    host.gate = new Promise((resolve) => (open = resolve));
+    await start();
+    const closing = service!.close();
+    open();
     await closing;
-    expect(server.close).toHaveBeenCalledTimes(1);
+    expect(host.events).toEqual(['clean up', 'start', 'close']);
     expect(reports).toEqual([]);
   });
 
-  it('reports a container it could not remove, without failing', async () => {
-    const { server } = fakeServer();
-    vi.mocked(server.close).mockRejectedValue(new Error('could not remove the ADB container x'));
-    await start(async () => server);
-    await reported('emulator at');
-    await service.close();
-    expect(reports.join('\n')).toContain('could not remove the ADB container x');
+  it.each([
+    ['for the device', new DeviceUnavailableError('no answer')],
+    ['to restart', new Error('no container')],
+  ])('does not wait out the delay while waiting %s', async (_case, problem) => {
+    host.problem = problem;
+    await start();
+    await service!.close();
+    host.problem = undefined;
+    await clock.advance(10 * MINUTE);
+    expect(host.starts()).toBe(1);
+    expect(reports).toHaveLength(1);
+  });
+
+  it('tries once more to remove a container, and reports one it could not', async () => {
+    await start();
+    host.closeProblem = new Error('could not remove the ADB container x');
+    host.cleanupProblem = new Error('could not look for ADB containers: no daemon');
+    await service!.close();
+    expect(host.events.slice(-2)).toEqual(['close', 'clean up']);
+    expect(reports.at(-1)).toContain('no daemon');
   });
 });

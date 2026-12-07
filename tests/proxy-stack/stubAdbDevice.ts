@@ -23,6 +23,8 @@ export interface StubAdbDevice {
   signatures: { token: Buffer; signature: Buffer }[];
   /** Public keys the server then asked the device to approve. */
   offeredPublicKeys: string[];
+  /** While false, the device leaves an offered key waiting. Setting it true approves the key. */
+  approve(approved: boolean): void;
   /** Drops the current connection, as an unplugged device does. */
   disconnect(): void;
   close(): Promise<void>;
@@ -30,13 +32,16 @@ export interface StubAdbDevice {
 
 /**
  * A device's side of the ADB protocol on host loopback. It refuses every signature
- * until the server offers a public key, then approves it, as a phone's owner would.
+ * until the server offers a public key, then approves it, as a phone's owner would,
+ * unless told to wait.
  * Any shell command answers `stub:<service>`, and `exec:bulk` answers `bulk`.
  */
 export async function startStubAdbDevice(bulk: Buffer = Buffer.alloc(0)): Promise<StubAdbDevice> {
   const sockets = new Set<Socket>();
   const signatures: StubAdbDevice['signatures'] = [];
   const offeredPublicKeys: string[] = [];
+  let approved = true;
+  const awaitingApproval = new Set<() => void>();
 
   const server: Server = createServer((socket) => {
     sockets.add(socket);
@@ -74,7 +79,9 @@ export async function startStubAdbDevice(bulk: Buffer = Buffer.alloc(0)): Promis
       } else if (cmd === AUTH && arg0 === AUTH_PUBLIC_KEY) {
         offeredPublicKeys.push(payload.toString('latin1').replace(/\0$/, ''));
         const banner = 'device::ro.product.name=stub;ro.product.model=stub;ro.product.device=stub;';
-        send(CNXN, VERSION, MAX_PAYLOAD, Buffer.from(banner));
+        const connect = () => send(CNXN, VERSION, MAX_PAYLOAD, Buffer.from(banner));
+        if (approved) connect();
+        else awaitingApproval.add(connect);
       } else if (cmd === OPEN) {
         const service = payload.toString('latin1').replace(/\0$/, '');
         if (service === 'exec:bulk') pending.set(arg0, bulk);
@@ -108,6 +115,12 @@ export async function startStubAdbDevice(bulk: Buffer = Buffer.alloc(0)): Promis
     port: (server.address() as AddressInfo).port,
     signatures,
     offeredPublicKeys,
+    approve(value) {
+      approved = value;
+      if (!approved) return;
+      for (const connect of awaitingApproval) connect();
+      awaitingApproval.clear();
+    },
     disconnect,
     close: () =>
       new Promise((resolve) => {
