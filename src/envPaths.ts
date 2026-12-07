@@ -39,6 +39,8 @@ export interface EnvPaths {
   caLeafCert: string;
   caLeafKey: string;
   upstreamTrustBundle: string;
+  /** Saved Android assignments and their private keys; never shared with a guest or mounted into the proxy stack. */
+  androidDir: string;
   secretsDir: string;
   sdsSecret: string;
   codexSecret: string;
@@ -89,6 +91,7 @@ export function envPaths(cwd: string): EnvPaths {
     caLeafCert: join(proxy, 'ca', 'leaf-cert.pem'),
     caLeafKey: join(proxy, 'ca', 'leaf-key.pem'),
     upstreamTrustBundle: join(proxy, 'ca', 'upstream-trust.pem'),
+    androidDir: join(root, 'android'),
     secretsDir: join(proxy, 'secrets'),
     sdsSecret: join(proxy, 'secrets', 'sds-secret.yaml'),
     codexSecret: join(proxy, 'secrets', 'codex-secret.yaml'),

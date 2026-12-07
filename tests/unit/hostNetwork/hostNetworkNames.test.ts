@@ -11,6 +11,7 @@ describe('resolveHostNetworkNames', () => {
       dnsRuleName: 'susentorno DNS stub (VM inbound)',
       dhcpRuleName: 'susentorno DHCP (VM inbound)',
       smbRuleName: 'susentorno share (VM inbound)',
+      adbRuleName: 'susentorno ADB SSH (VM inbound)',
     });
   });
 
@@ -22,6 +23,7 @@ describe('resolveHostNetworkNames', () => {
       dnsRuleName: 'susentorno-test DNS stub (VM inbound)',
       dhcpRuleName: 'susentorno-test DHCP (VM inbound)',
       smbRuleName: 'susentorno-test share (VM inbound)',
+      adbRuleName: 'susentorno-test ADB SSH (VM inbound)',
     });
   });
 
