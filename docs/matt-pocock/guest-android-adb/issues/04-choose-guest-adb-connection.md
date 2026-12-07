@@ -1,6 +1,7 @@
 # Choose how the guest reaches the ADB server
 
 Type: grilling
+Status: claimed
 Blocked by: 03
 
 ## Question
