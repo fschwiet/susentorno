@@ -6,6 +6,7 @@ import { detectTakenRanges, findFreeSubnet } from '../../src/hostNetwork/subnetS
 import { DEFAULT_NAT_ADAPTER } from '../../src/runHosting/forwarder';
 import { runPrerequisites } from '../prerequisites';
 import { ensureSshAgentIdentity, removeSshAgentIdentity } from '../sshAgentIdentity';
+import { sweepAndroidResidue } from './android/residue';
 import { ensureHarnessKeys } from './harnessKeys';
 import { guestPrerequisites } from './prerequisites';
 import { ensureGoldenImage } from './hyperv/goldenImage';
@@ -22,6 +23,7 @@ export async function setup(): Promise<void> {
   const keys = await ensureHarnessKeys();
   await ensureSshAgentIdentity(harnessKeyPath);
   await sweepIsolationResidue(exec);
+  await sweepAndroidResidue(exec, ISOLATION_NAME);
   await ensureGoldenImage(exec, keys);
 
   // The prerequisite list above has already validated the ISO.
@@ -51,6 +53,9 @@ export async function setup(): Promise<void> {
 export async function teardown(): Promise<void> {
   await sweepIsolationResidue(exec).catch((error) =>
     console.error(`guest teardown: sweep failed: ${String(error)}`),
+  );
+  await sweepAndroidResidue(exec, ISOLATION_NAME).catch((error) =>
+    console.error(`guest teardown: ${String(error)}`),
   );
   await deleteHostNetwork({ exec, isolationName: ISOLATION_NAME, homedir: homedir() }).catch(
     (error) => console.error(`guest teardown: delete-host-network failed: ${String(error)}`),

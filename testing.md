@@ -26,6 +26,10 @@ The tier names use the project's domain vocabulary (see [CONTEXT.md](CONTEXT.md)
 
   The Windows role, `windowsE2e`, runs the packaged `setup-guest-windows` against a disposable Windows 11 guest on the Default Switch, twice. Run 1 deliberately fails at the last post-isolation step (a customized `99-fail.ps1`) and checks the real residual-state footer; run 2 removes that step and must exit `0`. The role then makes its assertions from inside the isolated guest and scans both runs' logs and every artifact for the two passwords. The one substitution is a `gh.cmd` shim (exit `0` for any arguments) at the front of the guest's machine PATH, which shadows the real GitHub.cli that step 01 still installs; Git and everything else arrive from the shipped steps. The golden Windows image carries only a WinGet-ready App Installer. The role takes roughly 25-30 minutes once the image exists (the beforeAll budget is 2 hours), because run 1 installs the whole toolchain and run 2 replays every step, and it writes `reboot-evidence.txt` and both run logs beside the diagnostics.
 
+  The `windowsAdb` role tests ADB access to an assigned Android device, and is opt-in. It runs only when `SUSENTORNO_ANDROID_AVD` names an Android virtual device, and is reported as skipped otherwise. The baseline is a Pixel 6 with API 35. The test boots that device in the Android Emulator, assigns it with `android-setup --emulator-endpoint`, serves it with `run-hosting --android`, and provisions one Windows guest, which starts on the test Internal switch, with `android-setup-guest`. Every ADB assertion then uses the command the launcher printed in the guest. An emulator that does not boot is reported as an unmet prerequisite, with the end of its log. `emulator.log`, `accel-check.txt`, and each command's output are kept with the role's other diagnostics.
+
+  The emulator cold boots from a throwaway copy of the virtual device's definition in `test-results/android-emulator`, with new, empty disks, so your own device is never changed. It has no network from the start: it gets no Wi-Fi device, and its other interface leads nowhere. It uses ports `5640` to `5642`, and its host ADB server uses `15137` instead of `5037`, so an ADB server or emulator of your own can keep running.
+
 ## Placing a new test
 
 Place a test in the tier for the highest stable interface through which its behavior is observed:
@@ -51,7 +55,7 @@ Install the project's Node dependencies before running any tier.
 | `cli` | A production build (`pnpm build`). The default pipeline builds before this tier. `jq` on PATH is optional: tests that need it self-skip when it is unavailable, and the preflight reports its entry as skipped. The Windows OpenSSH client is optional in the same way, for the tests of the guest's ADB launcher. |
 | `host-network` | A Windows host with Hyper-V available (the `vmms` service running), and an elevated (Administrator) PowerShell/terminal. No Docker/WSL2 required. |
 | `proxy-stack` | A Windows host, a production build (`pnpm build`), Docker running, and Docker Compose available (`docker compose version` succeeds). Windows Firewall must not block this `node.exe`. Stop any live `susentorno run-hosting` process first. No guest or real credential is required. The first run also needs `dl.google.com` and `gcr.io` to build the ADB image. It keeps the downloaded Platform-Tools in `test-results/android-home`, and leaves the `susentorno-adb` image in Docker. |
-| `guest` | A Windows host with Hyper-V available (the `vmms` service running), an elevated (Administrator) PowerShell/terminal, Docker running, Docker Compose available, a running `ssh-agent`, and `SUSENTORNO_WINDOWS_ISO` (required) pointing at an **x64, `en-us`** Windows 11 Enterprise evaluation ISO. That path should be local, not a mapped drive or network share: Hyper-V attaches the ISO directly to the build VM, and mapped drive letters are invisible to it. Stop any live `susentorno run-hosting` process first — this tier binds the real `:80`/`:443` and manages the same Envoy containers. The first run builds a golden Ubuntu image (~20–30 minutes) and a golden Windows image (60–120 minutes; changing the Windows provisioning script, as the `winget-ready` stage did, invalidates the stamp and forces one rebuild); later runs reuse them from `.image-cache/`, which grows by roughly 50–60 GB. Every run hashes the full ISO. |
+| `guest` | A Windows host with Hyper-V available (the `vmms` service running), an elevated (Administrator) PowerShell/terminal, Docker running, Docker Compose available, a running `ssh-agent`, and `SUSENTORNO_WINDOWS_ISO` (required) pointing at an **x64, `en-us`** Windows 11 Enterprise evaluation ISO. That path should be local, not a mapped drive or network share: Hyper-V attaches the ISO directly to the build VM, and mapped drive letters are invisible to it. Stop any live `susentorno run-hosting` process first — this tier binds the real `:80`/`:443` and manages the same Envoy containers. The first run builds a golden Ubuntu image (~20–30 minutes) and a golden Windows image (60–120 minutes; changing the Windows provisioning script, as the `winget-ready` stage did, invalidates the stamp and forces one rebuild); later runs reuse them from `.image-cache/`, which grows by roughly 50–60 GB. Every run hashes the full ISO. The ADB test is optional and has its own prerequisites; see [below](#the-adb-guest-test). |
 
 Guest images are cached in `.image-cache/`. Ubuntu images refresh automatically, but a stale Windows image requires an explicit `SUSENTORNO_WINDOWS_IMAGE_REBUILD=1` rebuild.
 
@@ -80,6 +84,25 @@ pnpm test:unit -- -t "VM share collision detection"
 ```
 
 Substitute the appropriate tier command when running tests outside `unit`.
+
+### The ADB guest test
+
+Besides the `guest` tier's prerequisites, the `windowsAdb` role needs:
+
+- the Windows Hypervisor Platform feature, so that `emulator -accel-check` succeeds;
+- the Android SDK packages `emulator`, `platform-tools`, `build-tools`, `platforms;android-35`, and a system image. The SDK is found through `ANDROID_HOME`, or in `%LOCALAPPDATA%\Android\Sdk`;
+- a JDK in `JAVA_HOME`, to sign the test APK, which is built during the test;
+- a Pixel 6 API 35 virtual device. Other devices may work but are not the baseline;
+- `dl.google.com` and `gcr.io` on the first run. `android-setup` keeps the Platform-Tools it downloads in `.susentorno-host\platform-tools` in your home directory, and leaves the `susentorno-adb` image in Docker.
+
+The emulator and the guest together need about 7 GB of free memory. To run only this test, from an elevated PowerShell:
+
+```powershell
+$env:SUSENTORNO_ANDROID_AVD = 'Pixel_6'   # a name from: emulator -list-avds
+pnpm test:guest windowsAdb
+```
+
+`pnpm preflight` checks everything except that the emulator boots. While the variable is set, a missing prerequisite fails the whole `guest` tier. Unset it to run the other guest tests without an emulator.
 
 ## Test support and residue
 

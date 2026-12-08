@@ -50,6 +50,8 @@ export interface ProxyStackOptions {
   /** Omit for --no-forward on 18080/18443 — today's default, and every proxy-stack caller. */
   forward?: { isolationName: string };
   extraArgs?: string[];
+  /** Runs once the environment exists and before run-hosting starts. */
+  beforeHosting?: () => Promise<void>;
 }
 
 /**
@@ -152,6 +154,18 @@ async function waitForStartupLine(
 
 export async function startProxyStack(options: ProxyStackOptions = {}): Promise<ProxyStack> {
   const mockUpstream = await startMockUpstream();
+  try {
+    return await startWithUpstream(mockUpstream, options);
+  } catch (error) {
+    await stopMockUpstream(mockUpstream).catch(() => {});
+    throw error;
+  }
+}
+
+async function startWithUpstream(
+  mockUpstream: MockUpstream,
+  options: ProxyStackOptions,
+): Promise<ProxyStack> {
   const proxyDir = join(envRoot, 'proxy');
   const composeEnv = { ...process.env, ...buildGatewayPortEnv(options) };
 
@@ -185,6 +199,8 @@ export async function startProxyStack(options: ProxyStackOptions = {}): Promise<
     buildJwt({ exp: Math.floor(Date.now() / 1000) + 86400 }),
   );
 
+  await options.beforeHosting?.();
+
   const proxyProc = execa(
     'node',
     [
@@ -216,7 +232,13 @@ export async function startProxyStack(options: ProxyStackOptions = {}): Promise<
 
   // run-hosting builds envoy.yaml, writes the secret, and force-recreates; ready
   // means the whole startup sequence completed.
-  await waitForStartupLine(stdoutLines, 'serving the current token', 60000);
+  try {
+    await waitForStartupLine(stdoutLines, 'serving the current token', 60000);
+  } catch (error) {
+    // The caller gets no stack to stop, so stop what did start here.
+    await stopHosting(proxyProc, proxyDir).catch(() => {});
+    throw error;
+  }
   const caCertPem = readFileSync(join(proxyDir, 'ca', 'cert.pem'), 'utf8');
   return {
     mockUpstream,
@@ -295,17 +317,21 @@ export async function expectRunningEnvoysConfigured(): Promise<void> {
   }
 }
 
-export async function stopProxyStack(stack: ProxyStack): Promise<void> {
+async function stopHosting(proxyProc: ResultPromise, proxyDir: string): Promise<void> {
   // Kill the whole tree: run-hosting's docker-logs child holds a stdout pipe
   // that would otherwise keep `await proxyProc` hanging on Windows.
-  if (stack.proxyProc.pid !== undefined) {
-    await killProcessTree(stack.proxyProc.pid, 'SIGINT');
+  if (proxyProc.pid !== undefined) {
+    await killProcessTree(proxyProc.pid, 'SIGINT');
   }
   try {
-    await stack.proxyProc;
+    await proxyProc;
   } catch {
     // killed above / non-zero exit is expected
   }
-  await execa('docker', ['compose', 'down'], { cwd: stack.proxyDir });
+  await execa('docker', ['compose', 'down'], { cwd: proxyDir });
+}
+
+export async function stopProxyStack(stack: ProxyStack): Promise<void> {
+  await stopHosting(stack.proxyProc, stack.proxyDir);
   await stopMockUpstream(stack.mockUpstream);
 }

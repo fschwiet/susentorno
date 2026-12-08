@@ -3,6 +3,7 @@ import { checkDockerRunning } from '../checkDockerRunning';
 import { checkElevated } from '../checkElevated';
 import { checkHypervAvailable } from '../checkHypervAvailable';
 import { checkGatewayPortsFree } from '../checkGatewayPortsFree';
+import { checkAndroidEmulator } from './android/checkAndroidEmulator';
 import { checkWindowsIso } from './checkWindowsIso';
 import type { Prerequisite } from '../prerequisites';
 import {
@@ -35,4 +36,5 @@ export const guestPrerequisites: readonly Prerequisite[] = [
   { name: 'gateway ports free', check: checkGatewayPortsFree },
   { name: 'ssh-agent', check: checkSshAgent },
   { name: 'Windows ISO valid', check: checkWindowsIso },
+  { name: 'Android emulator', check: () => checkAndroidEmulator() },
 ];
