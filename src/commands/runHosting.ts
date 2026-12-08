@@ -284,7 +284,7 @@ export function registerRunHosting(program: Command): void {
           return;
         }
 
-        let logHandle: LogStreamHandle | null = null;
+        const logHandles = new Map<Color, LogStreamHandle>();
 
         const httpPort = Number(process.env.ENVOY_HTTP_PORT ?? 80);
         const httpsPort = Number(process.env.ENVOY_HTTPS_PORT ?? 443);
@@ -425,11 +425,11 @@ export function registerRunHosting(program: Command): void {
           stopColor: (color: Color) => stopColor(color, paths.proxy),
           watch: watchFile,
           startLogStream: (color: Color, onLine) => {
-            logHandle = startLogStream(`envoy_${color}`, paths.proxy, onLine);
+            logHandles.set(color, startLogStream(`envoy_${color}`, paths.proxy, onLine));
           },
-          stopLogStream: async () => {
-            const handle = logHandle;
-            logHandle = null;
+          stopLogStream: async (color: Color) => {
+            const handle = logHandles.get(color);
+            logHandles.delete(color);
             await handle?.stop();
           },
           onSigint: (handler) => process.on('SIGINT', handler),

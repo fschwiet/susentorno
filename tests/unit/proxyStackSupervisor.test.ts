@@ -20,7 +20,7 @@ const COLLISION_AUTHLIST =
 
 const PASS_LINE = 'envoy-1  | CFGM|pass|2026-07-10T12:00:00|pypi.org|-|-|-|-|-|-';
 const CRED_LINE =
-  'envoy-1  | CFGM|term|2026-07-10T12:00:01|api.anthropic.com|api.anthropic.com|via_upstream|200|-|10|100';
+  'envoy-1  | CFGM|term|2026-07-10T12:00:01|api.anthropic.com|api.anthropic.com|via_upstream|200|-|10|100|-';
 
 function claudeChannelConfig(
   creds: { value: Credentials },
@@ -451,15 +451,46 @@ describe('proxy stack supervision', () => {
       h.mocks.log.mockClear();
 
       const rejected = (time: string) =>
-        `envoy-1  | CFGM|term|${time}|api.anthropic.com|api.anthropic.com|via_upstream|401|-|10|100`;
+        `envoy-1  | CFGM|term|${time}|api.anthropic.com|api.anthropic.com|via_upstream|503|-|10|100|401`;
       h.feedLogLine(rejected('2026-07-10T12:00:01'));
       h.feedLogLine(rejected('2026-07-10T12:00:02'));
 
       expect(h.mocks.log.mock.calls.map((c) => c[0])).toEqual([
         '12:00:01  ALLOW CRED  api.anthropic.com:443',
-        '12:00:01  AUTH REJECTED  api.anthropic.com:443  upstream returned 401',
-        '12:00:02  AUTH REJECTED  api.anthropic.com:443  upstream returned 401',
+        '12:00:01  AUTH REJECTED  api.anthropic.com:443  upstream returned 401 (guest was sent 503)',
+        '12:00:02  AUTH REJECTED  api.anthropic.com:443  upstream returned 401 (guest was sent 503)',
       ]);
+    });
+
+    it('prints rejections the old color flushes as it stops, but not its other traffic', async () => {
+      const h = makeHarness({ accessToken: 'A', expiresAt: 60 * MIN });
+      void runHostingLoop(baseConfig([h.channelConfig]), h.deps);
+      await flush();
+      h.mocks.log.mockClear();
+
+      const feedBlue = h.mocks.startLogStream.mock.calls[0][1] as (raw: string) => void;
+      let blueFollowed = true;
+      h.mocks.stopLogStream.mockImplementation(async (color: Color) => {
+        if (color === 'blue') blueFollowed = false;
+      });
+      h.mocks.stopColor.mockImplementation(async () => {
+        if (!blueFollowed) return;
+        feedBlue(PASS_LINE);
+        feedBlue(
+          'envoy-1  | CFGM|term|2026-07-10T12:00:03|api.anthropic.com|api.anthropic.com|via_upstream|503|-|10|100|401',
+        );
+      });
+
+      h.creds.value = { accessToken: 'B', expiresAt: 60 * MIN };
+      h.fireCredentials();
+      await flush();
+
+      const logged = h.mocks.log.mock.calls.map((c) => c[0]);
+      expect(logged).toContain(
+        '12:00:03  AUTH REJECTED  api.anthropic.com:443  upstream returned 401 (guest was sent 503)',
+      );
+      expect(logged).not.toContain('12:00:00  ALLOW PASS  pypi.org:443');
+      expect(blueFollowed).toBe(false);
     });
 
     it('alternates the active color across successive swaps', async () => {

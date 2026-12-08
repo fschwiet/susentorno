@@ -44,5 +44,16 @@ describe('access-log output formatting', () => {
         port: 443,
       }),
     ).toBe('09:00:00  AUTH REJECTED  api.anthropic.com:443  upstream returned 401');
+    expect(
+      formatOutput({
+        time: '2026-07-18T09:00:00',
+        tag: 'AUTH REJECTED',
+        domain: 'api.anthropic.com',
+        port: 443,
+        guestStatus: '503',
+      }),
+    ).toBe(
+      '09:00:00  AUTH REJECTED  api.anthropic.com:443  upstream returned 401 (guest was sent 503)',
+    );
   });
 });

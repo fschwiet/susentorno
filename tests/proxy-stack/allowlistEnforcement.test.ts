@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { execa } from 'execa';
 import { connect as tlsConnect } from 'node:tls';
 import { request as httpsRequest } from 'node:https';
-import { request as httpRequest } from 'node:http';
+import { request as httpRequest, type IncomingHttpHeaders } from 'node:http';
 import { X509Certificate } from 'node:crypto';
 import type { MockUpstream } from './mockUpstream';
 import {
@@ -12,6 +12,7 @@ import {
   HTTP_PORT,
   PLACEHOLDER_AUTH,
   REAL_AUTH,
+  waitForProxyLine,
   type ProxyStack,
 } from '../proxyStack';
 
@@ -32,7 +33,7 @@ afterAll(async () => {
 function requestThroughClaudeHost(
   authorization: string | undefined,
   extraHeaders: Record<string, string> = {},
-): Promise<{ statusCode?: number }> {
+): Promise<{ statusCode?: number; headers: IncomingHttpHeaders; body: string }> {
   return new Promise((resolve, reject) => {
     const req = httpsRequest(
       {
@@ -44,8 +45,10 @@ function requestThroughClaudeHost(
         headers: { ...(authorization ? { authorization } : {}), ...extraHeaders },
       },
       (res) => {
-        res.resume();
-        res.on('end', () => resolve({ statusCode: res.statusCode }));
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk: string) => (body += chunk));
+        res.on('end', () => resolve({ statusCode: res.statusCode, headers: res.headers, body }));
       },
     );
     req.on('error', reject);
@@ -297,6 +300,34 @@ describe('proxy stack credential injection', () => {
 
       expect(statusCode).toBe(200);
       expect(mockUpstream.receivedAuthorizationHeaders.slice(before)).toEqual([REAL_AUTH]);
+    });
+  });
+
+  describe('claude credential rejected upstream', () => {
+    it('answers the guest with a retryable 503 and reports the 401 in run-hosting', async () => {
+      const from = stack.stdoutLines.length;
+      mockUpstream.rejectedAuthorizations.add(REAL_AUTH);
+      try {
+        const res = await requestThroughClaudeHost(PLACEHOLDER_AUTH);
+        expect(res.statusCode).toBe(503);
+        expect(res.headers['x-should-retry']).toBe('true');
+        expect(JSON.parse(res.body).error.type).toBe('api_error');
+      } finally {
+        mockUpstream.rejectedAuthorizations.delete(REAL_AUTH);
+      }
+      await waitForProxyLine(stack, 'upstream returned 401 (guest was sent 503)', 20000, from);
+    }, 30000);
+
+    it("leaves a 401 for the guest's own credential alone", async () => {
+      const own = 'Bearer guest-own-rejected';
+      mockUpstream.rejectedAuthorizations.add(own);
+      try {
+        const res = await requestThroughClaudeHost(own);
+        expect(res.statusCode).toBe(401);
+        expect(JSON.parse(res.body).error.type).toBe('authentication_error');
+      } finally {
+        mockUpstream.rejectedAuthorizations.delete(own);
+      }
     });
   });
 

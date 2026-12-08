@@ -27,6 +27,8 @@ export interface AccessLine {
   /** `cand` only: the five truncated header values in CAND_HEADER_NAMES order ('-' when absent). */
   authHeaders?: string[];
   routeName?: string;
+  /** `term` only: the upstream status the proxy replaced before answering, `-` when it didn't. */
+  replacedStatus?: string;
 }
 
 const PATH_IDS = new Set<PathId>([
@@ -46,7 +48,7 @@ export function parseLine(raw: string): AccessLine | null {
   const parts = raw.slice(idx).trim().split('|');
   const pathId = parts[1] as PathId;
   if (!PATH_IDS.has(pathId)) return null;
-  const expectedFields = pathId === 'cand' || pathId === 'http' ? 11 : 10;
+  const expectedFields = pathId === 'cand' || pathId === 'http' || pathId === 'term' ? 11 : 10;
   if (parts.length !== expectedFields) return null;
   const [, , time, serverName, authority, codeDetails] = parts;
   if (pathId === 'cand') {
@@ -59,7 +61,7 @@ export function parseLine(raw: string): AccessLine | null {
       authHeaders: parts.slice(6),
     };
   }
-  const [, , , , , , responseCode, responseFlags, duration, bytesSent, routeName] = parts;
+  const [, , , , , , responseCode, responseFlags, duration, bytesSent, extra] = parts;
   return {
     pathId,
     time,
@@ -70,6 +72,7 @@ export function parseLine(raw: string): AccessLine | null {
     responseFlags,
     duration,
     bytesSent,
-    ...(pathId === 'http' ? { routeName } : {}),
+    ...(pathId === 'http' ? { routeName: extra } : {}),
+    ...(pathId === 'term' ? { replacedStatus: extra } : {}),
   };
 }
