@@ -22,7 +22,7 @@ Read-only diagnostic scripts report whether the proxy stack and a guest are set 
 - `BLOCK TLS` — :443, no allow-list match (connection dropped)
 - `BLOCK HTTP` — :80, not allow-listed (403)
 - `BLOCK LIST` — denied specifically because the host matched an entry in `block-list.txt` (`--skip-allow-list` does not override this)
-- `AUTH REJECTED` — a TLS-terminated host answered 401. Unlike the tags above, it prints on every occurrence. It usually means upstream refused the injected host token, though a request the guest sent with no credential at all also lands here.
+- `AUTH REJECTED` — a TLS-terminated host answered 401. Unlike the tags above, it prints on every occurrence, up to about 10 seconds late because Envoy buffers its access log. The suffix `(guest was sent 503)` means upstream refused the injected host Claude token and the proxy answered the guest with a retryable 503 instead. Without it the guest received the 401 itself: another channel's token was refused, or the guest sent its own credential or none.
 
 ## Credential refresh lines
 
@@ -33,9 +33,11 @@ Read-only diagnostic scripts report whether the proxy stack and a guest are set 
 - `claude: nudge failed: <stderr> (attempt n/3)` or `claude: token was not refreshed within 2m0s of the nudge (attempt n/3)` — a failed attempt. Exhausting `--max-attempts` stops `run-hosting`.
 - `restarting proxy — claude credentials changed (expiry 17:32:05Z → 01:32:05Z; after a run-hosting nudge)` — the refresh followed a nudge. `no nudge pending` instead means the file changed from outside `run-hosting`, such as running `claude` on the host yourself.
 
-A guest that reports "Login expired · Please run /login" around a rotation is worth checking against these lines: `AUTH REJECTED` lines for `api.anthropic.com` near a `restarting proxy` line point at the window while the proxy still served the previous token.
+Refreshing the Claude token appears to invalidate the previous one immediately, so a few `AUTH REJECTED … (guest was sent 503)` lines for `api.anthropic.com` near a `restarting proxy` line are expected: the old proxy container keeps injecting the previous token until its connections drain. A larger `--refresh-window` only moves that gap. If new ones keep appearing after `swap complete`, the host's current token is being refused: run `claude` on the host and log in there if it asks. `/login` in the guest does not help.
 
 ## A terminated destination returns 503
+
+If `run-hosting` prints `AUTH REJECTED … (guest was sent 503)` for the host, upstream refused the Claude token; see [Credential refresh lines](#credential-refresh-lines). Otherwise suspect certificate validation.
 
 The proxy verifies every TLS-terminated upstream's certificate — both that it chains to the **upstream trust bundle** and that it carries a DNS SAN matching the destination hostname. A failure surfaces to the guest as a 503, and the reason is on the `CFGM|` access-log line: `%RESPONSE_CODE_DETAILS%` carries Envoy's TLS error text and `%RESPONSE_FLAGS%` shows the upstream failure.
 

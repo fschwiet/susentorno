@@ -51,22 +51,23 @@ describe('proxy configuration generation', () => {
       // docs/investigations/2026-07-12-streaming-response-cut-by-envoy-route-timeout.md
       expect(hcm.route_config.virtual_hosts[0].routes[0].route.timeout).toBe('0s');
       expect(hcm.http_filters.map((f: any) => f.name)).toEqual([
+        'susentorno.auth_rejection',
         'susentorno.auth_pre',
         'envoy.filters.http.credential_injector',
         'susentorno.auth_post',
         'envoy.filters.http.router',
       ]);
-      expect(hcm.http_filters[0].typed_config.default_source_code.filename).toBe(
+      expect(hcm.http_filters[1].typed_config.default_source_code.filename).toBe(
         '/etc/envoy/gate.lua',
       );
-      expect(hcm.http_filters[1].typed_config.overwrite).toBe(false);
+      expect(hcm.http_filters[2].typed_config.overwrite).toBe(false);
       // The SDS source names its secret file and declares no watched directory: secrets
       // never change inside a running container (ADR 0012, ADR 0030).
       expect(
-        hcm.http_filters[1].typed_config.credential.typed_config.credential.sds_config
+        hcm.http_filters[2].typed_config.credential.typed_config.credential.sds_config
           .path_config_source,
       ).toEqual({ path: '/etc/envoy/secrets/sds-secret.yaml' });
-      expect(hcm.http_filters[2].typed_config.default_source_code.inline_string).toBe(
+      expect(hcm.http_filters[3].typed_config.default_source_code.inline_string).toBe(
         AUTH_POST_FILTER_LUA,
       );
 
@@ -252,7 +253,9 @@ describe('proxy configuration generation', () => {
       expect(termLog.typed_config.path).toBe('/dev/stdout');
       const termFormat = termLog.typed_config.log_format.text_format_source.inline_string;
       expect(termFormat).toMatch(/^CFGM\|term\|/);
-      expect(termFormat.endsWith(expectedSuffix)).toBe(true);
+      const expectedTermSuffix =
+        '|%RESPONSE_CODE%|%RESPONSE_FLAGS%|%DURATION%|%BYTES_SENT%|%DYNAMIC_METADATA(susentorno.auth:replaced_status)%\n';
+      expect(termFormat.endsWith(expectedTermSuffix)).toBe(true);
 
       const passChain = listener443.filter_chains.find((fc: any) =>
         fc.filter_chain_match?.server_names?.includes('*.chatgpt.com'),

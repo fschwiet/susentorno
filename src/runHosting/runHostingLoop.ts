@@ -53,6 +53,8 @@ export interface RunHostingDeps {
   ) => Promise<WaitResult>;
   /** Point the gateway forwarder at this color's backend ports (the flip). */
   setActiveBackend: (ports: ColorPorts) => void;
+  /** Ask the retired color to close kept-alive connections as it answers; false if it did not confirm. */
+  beginColorDrain: (ports: ColorPorts) => Promise<boolean>;
   /** Wait for the old color's connections to drain, force-closing at timeout. */
   drainBackend: (ports: ColorPorts, timeoutMs: number, signal: AbortSignal) => Promise<void>;
   /** Stop the given color's container. */
@@ -60,8 +62,8 @@ export interface RunHostingDeps {
   /** File watcher; used for each channel's credentials file and the allowlist. */
   watch: (path: string, onEvent: () => void) => { close: () => void };
   startLogStream: (color: Color, onLine: (raw: string) => void) => void;
-  /** Resolves once the current log-follow child is fully gone; no-op when none. */
-  stopLogStream: () => Promise<void>;
+  /** Resolves once that color's log-follow child is fully gone; no-op when none. */
+  stopLogStream: (color: Color) => Promise<void>;
   onSigint: (handler: () => void) => void;
   onSigterm: (handler: () => void) => void;
   log: (message: string) => void;
@@ -128,7 +130,11 @@ export function runHostingLoop(config: RunHostingConfig, deps: RunHostingDeps): 
       const pre = beforeTeardown ? beforeTeardown() : Promise.resolve();
       void pre
         .then(() =>
-          Promise.all([deps.stopLogStream(), mcpSupervisorHandle?.stopAll() ?? Promise.resolve()]),
+          Promise.all([
+            deps.stopLogStream('blue'),
+            deps.stopLogStream('green'),
+            mcpSupervisorHandle?.stopAll() ?? Promise.resolve(),
+          ]),
         )
         .then(() => resolve(code));
     };
@@ -173,11 +179,13 @@ export function runHostingLoop(config: RunHostingConfig, deps: RunHostingDeps): 
         }),
     );
 
-    const onLogLine = (raw: string): void => {
+    const onLogLine = (color: Color, raw: string): void => {
       if (settled) return;
       const access = parseLine(raw);
       if (!access) return;
       for (const entry of classify(access)) {
+        // A retiring color's other lines describe handling the swap may have replaced.
+        if (color !== activeColor && entry.tag !== 'AUTH REJECTED') continue;
         // Every rejection prints: their timing against credential swaps is the diagnostic.
         if (entry.tag !== 'AUTH REJECTED' && !unique.shouldPrint(entry)) continue;
         deps.log(formatOutput(entry));
@@ -318,16 +326,24 @@ export function runHostingLoop(config: RunHostingConfig, deps: RunHostingDeps): 
                 await deps.stopColor(idle).catch(() => {});
               } else {
                 // Flip: new connections now go to the freshly-ready color.
-                await deps.stopLogStream();
                 deps.setActiveBackend(idlePorts);
                 activeColor = idle;
                 activePorts = idlePorts;
                 for (const channel of appliedChannels) channel.commit();
                 if (clearUnique) unique.clear();
-                deps.startLogStream(idle, onLogLine);
+                deps.startLogStream(idle, (raw) => onLogLine(idle, raw));
+                // After the flip, so a client told to reconnect reaches the new color.
+                if (!(await deps.beginColorDrain(oldPorts))) {
+                  deps.error(
+                    `run-hosting: the old proxy (${oldColor}) did not confirm draining — its open connections may linger until the drain timeout`,
+                  );
+                }
                 // Retire the old color once its connections drain (bounded).
                 await deps.drainBackend(oldPorts, config.drainTimeoutMs, shutdownAbort.signal);
                 await deps.stopColor(oldColor).catch(() => {});
+                // Only now: Envoy buffers access-log lines for up to 10s and flushes them
+                // on exit, so stopping at the flip would lose the 401s a rotation causes.
+                await deps.stopLogStream(oldColor);
                 deps.log(`run-hosting: swap complete — now serving ${activeColor}`);
               }
             }
@@ -456,7 +472,7 @@ export function runHostingLoop(config: RunHostingConfig, deps: RunHostingDeps): 
         activePorts = colorPorts;
         deps.setActiveBackend(colorPorts);
         for (const channel of channels) channel.commit();
-        deps.startLogStream('blue', onLogLine);
+        deps.startLogStream('blue', (raw) => onLogLine('blue', raw));
       } finally {
         restarting = false;
       }

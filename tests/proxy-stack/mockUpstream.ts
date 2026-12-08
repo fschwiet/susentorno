@@ -18,6 +18,8 @@ export interface MockUpstream {
   receivedHeaders: IncomingHttpHeaders[];
   /** Same as receivedHeaders, but for WebSocket upgrade requests. */
   receivedUpgradeHeaders: IncomingHttpHeaders[];
+  /** Authorization values to answer with a 401, as a provider does for a revoked token. */
+  rejectedAuthorizations: Set<string>;
   /**
    * TCP connections accepted, counted on the `connection` event — which fires
    * before the TLS handshake. Lets a test distinguish "Envoy dialled us and the
@@ -51,11 +53,17 @@ export function startMockUpstream(options: MockUpstreamOptions = {}): Promise<Mo
       : generateSelfSignedCert();
   const receivedAuthorizationHeaders: string[] = [];
   const receivedHeaders: IncomingHttpHeaders[] = [];
+  const rejectedAuthorizations = new Set<string>();
   const state = { connections: 0 };
 
   const server = createServer({ key: pems.key, cert: pems.cert }, (req, res) => {
     receivedAuthorizationHeaders.push(req.headers.authorization ?? '');
     receivedHeaders.push(req.headers);
+    if (rejectedAuthorizations.has(req.headers.authorization ?? '')) {
+      res.writeHead(401, { 'content-type': 'application/json', 'x-should-retry': 'false' });
+      res.end('{"type":"error","error":{"type":"authentication_error"}}');
+      return;
+    }
     res.writeHead(200, { 'content-type': 'text/plain' });
     res.end('mock upstream ok');
   });
@@ -88,6 +96,7 @@ export function startMockUpstream(options: MockUpstreamOptions = {}): Promise<Mo
         receivedUpgradeAuthorizationHeaders,
         receivedHeaders,
         receivedUpgradeHeaders,
+        rejectedAuthorizations,
         get connectionCount() {
           return state.connections;
         },

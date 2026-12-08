@@ -21,6 +21,8 @@ export interface Entry {
   protocol?: string;
   header?: string;
   value?: string;
+  /** AUTH REJECTED only: the status the guest got in place of the upstream 401. */
+  guestStatus?: string;
 }
 
 const TAG_BY_443_PATH_ID: Partial<Record<PathId, Tag>> = {
@@ -76,7 +78,15 @@ export function classify(line: AccessLine): Entry[] {
   // A 401 on a credential-injected host means upstream refused the request — usually
   // the injected host token (stale or mid-rotation), though a request the guest sent
   // without any credential also lands here.
-  if (line.pathId === 'term' && line.responseCode === '401') {
+  if (line.pathId === 'term' && line.replacedStatus === '401') {
+    entries.push({
+      time: line.time,
+      tag: 'AUTH REJECTED',
+      domain,
+      port: 443,
+      guestStatus: line.responseCode,
+    });
+  } else if (line.pathId === 'term' && line.responseCode === '401') {
     entries.push({ time: line.time, tag: 'AUTH REJECTED', domain, port: 443 });
   }
   return entries;

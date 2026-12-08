@@ -1,6 +1,7 @@
 import type { Allowlist } from './allowlist';
 import { GITHUB_PLACEHOLDER_PAT } from './githubPlaceholder';
 import { CODEX_PLACEHOLDER_ACCESS_TOKEN } from './codexPlaceholder';
+import { PLACEHOLDER_ACCESS_TOKEN } from './sanitizeCredentials';
 
 export interface UpstreamOverride {
   sniHost: string;
@@ -51,6 +52,47 @@ function envoy_on_request(request_handle)
 end
 `;
 
+/** Dynamic-metadata namespace the filter below shares with the `term` access-log line. */
+const AUTH_METADATA_NAMESPACE = 'susentorno.auth';
+
+// Refreshing the host's Claude token invalidates the previous one at once, so until the
+// swap completes the old color injects a dead token. A 401 would make the guest's Claude
+// Code try to refresh its placeholder and report "Login expired"; a 503 is retryable, and
+// once the swap flips, the old color's drain moves the retry to the new one. Only
+// requests that carried the placeholder are touched: any other 401 is about the guest's
+// own credential. First in the chain so it sees the placeholder before the gate strips it.
+const CLAUDE_REJECTION_LUA = `local PLACEHOLDER = "Bearer ${PLACEHOLDER_ACCESS_TOKEN}"
+local NAMESPACE = "${AUTH_METADATA_NAMESPACE}"
+local BODY = '{"type":"error","error":{"type":"api_error","message":"susentorno: upstream rejected the host Claude credential (401), which is expected briefly while it refreshes. If this persists, check run-hosting and run claude on the host; /login in the guest will not help."}}'
+
+function envoy_on_request(request_handle)
+  if request_handle:headers():get("authorization") == PLACEHOLDER then
+    request_handle:streamInfo():dynamicMetadata():set(NAMESPACE, "injected", true)
+  end
+end
+
+function envoy_on_response(response_handle)
+  local headers = response_handle:headers()
+  if headers:get(":status") ~= "401" then return end
+  local metadata = response_handle:streamInfo():dynamicMetadata()
+  local auth = metadata:get(NAMESPACE)
+  if auth == nil or not auth["injected"] then return end
+  metadata:set(NAMESPACE, "replaced_status", "401")
+  -- nil for a bodiless response (e.g. HEAD), which must stay bodiless.
+  local body = response_handle:body()
+  -- body() yields, which invalidates the headers object fetched before it.
+  headers = response_handle:headers()
+  if body ~= nil then
+    headers:replace("content-length", tostring(body:setBytes(BODY)))
+    headers:replace("content-type", "application/json")
+    headers:remove("content-encoding")
+  end
+  headers:replace(":status", "503")
+  headers:replace("x-should-retry", "true")
+  headers:remove("www-authenticate")
+end
+`;
+
 /** Test-only config faults, applied as render-time mutations of envoy.yaml. */
 export type InjectFault = 'crash-config' | 'never-ready';
 
@@ -79,6 +121,9 @@ function sanitizeName(host: string): string {
 }
 
 function accessLog(pathId: string): Record<string, unknown>[] {
+  // `term` only: the upstream status CLAUDE_REJECTION_LUA replaced, '-' when it didn't.
+  const replacedStatus =
+    pathId === 'term' ? `|%DYNAMIC_METADATA(${AUTH_METADATA_NAMESPACE}:replaced_status)%` : '';
   return [
     {
       name: 'envoy.access_loggers.file',
@@ -90,7 +135,7 @@ function accessLog(pathId: string): Record<string, unknown>[] {
             inline_string:
               `CFGM|${pathId}|%START_TIME(%Y-%m-%dT%H:%M:%S)%|%REQUESTED_SERVER_NAME%|` +
               `%REQ(:AUTHORITY)%|%RESPONSE_CODE_DETAILS%|%RESPONSE_CODE%|%RESPONSE_FLAGS%|` +
-              `%DURATION%|%BYTES_SENT%\n`,
+              `%DURATION%|%BYTES_SENT%${replacedStatus}\n`,
           },
         },
       },
@@ -502,6 +547,13 @@ function buildClaudeEntry(entry: string, overrides: UpstreamOverride[], verifyOv
             ],
           },
           http_filters: [
+            {
+              name: 'susentorno.auth_rejection',
+              typed_config: {
+                '@type': 'type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua',
+                default_source_code: { inline_string: CLAUDE_REJECTION_LUA },
+              },
+            },
             {
               name: 'susentorno.auth_pre',
               typed_config: {

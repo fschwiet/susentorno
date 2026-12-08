@@ -5,6 +5,7 @@ import type { Command } from 'commander';
 import { readCredentials } from '../runHosting/readCredentials';
 import { readCodexCredentials } from '../runHosting/readCodexCredentials';
 import { writePlainSecret, writeSecret } from '../runHosting/writeSecret';
+import { beginColorDrain } from '../runHosting/beginColorDrain';
 import { nudgeRefresh } from '../runHosting/nudgeRefresh';
 import { nudgeCodexRefresh } from '../runHosting/nudgeCodexRefresh';
 import { rewriteCodexPlaceholderMounts } from '../runHosting/rewriteCodexPlaceholderMounts';
@@ -318,7 +319,7 @@ export function registerRunHosting(program: Command): void {
           return;
         }
 
-        let logHandle: LogStreamHandle | null = null;
+        const logHandles = new Map<Color, LogStreamHandle>();
 
         const httpPort = Number(process.env.ENVOY_HTTP_PORT ?? 80);
         const httpsPort = Number(process.env.ENVOY_HTTPS_PORT ?? 443);
@@ -515,6 +516,7 @@ export function registerRunHosting(program: Command): void {
             ),
           setActiveBackend: (ports: ColorPorts) =>
             gateway.setTarget({ httpsPort: ports.httpsPort, httpPort: ports.httpPort }),
+          beginColorDrain: (ports: ColorPorts) => beginColorDrain(ports.adminPort),
           drainBackend: (ports: ColorPorts, timeoutMs: number, signal: AbortSignal) =>
             gateway.drain(
               { httpsPort: ports.httpsPort, httpPort: ports.httpPort },
@@ -524,11 +526,11 @@ export function registerRunHosting(program: Command): void {
           stopColor: (color: Color) => stopColor(color, paths.proxy),
           watch: watchFile,
           startLogStream: (color: Color, onLine) => {
-            logHandle = startLogStream(`envoy_${color}`, paths.proxy, onLine);
+            logHandles.set(color, startLogStream(`envoy_${color}`, paths.proxy, onLine));
           },
-          stopLogStream: async () => {
-            const handle = logHandle;
-            logHandle = null;
+          stopLogStream: async (color: Color) => {
+            const handle = logHandles.get(color);
+            logHandles.delete(color);
             await handle?.stop();
           },
           onSigint: (handler) => process.on('SIGINT', handler),

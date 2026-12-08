@@ -20,7 +20,7 @@ const COLLISION_AUTHLIST =
 
 const PASS_LINE = 'envoy-1  | CFGM|pass|2026-07-10T12:00:00|pypi.org|-|-|-|-|-|-';
 const CRED_LINE =
-  'envoy-1  | CFGM|term|2026-07-10T12:00:01|api.anthropic.com|api.anthropic.com|via_upstream|200|-|10|100';
+  'envoy-1  | CFGM|term|2026-07-10T12:00:01|api.anthropic.com|api.anthropic.com|via_upstream|200|-|10|100|-';
 
 function claudeChannelConfig(
   creds: { value: Credentials },
@@ -74,6 +74,7 @@ interface Harness {
     bringUpColor: ReturnType<typeof vi.fn>;
     waitColorReady: ReturnType<typeof vi.fn>;
     setActiveBackend: ReturnType<typeof vi.fn>;
+    beginColorDrain: ReturnType<typeof vi.fn>;
     drainBackend: ReturnType<typeof vi.fn>;
     stopColor: ReturnType<typeof vi.fn>;
     nudgeRefresh: ReturnType<typeof vi.fn<() => Promise<{ ok: boolean; stderr: string }>>>;
@@ -116,6 +117,7 @@ function makeHarness(
     bringUpColor: vi.fn().mockResolvedValue(undefined),
     waitColorReady: vi.fn().mockResolvedValue({ ready: true }),
     setActiveBackend: vi.fn(),
+    beginColorDrain: vi.fn().mockResolvedValue(true),
     drainBackend: vi.fn().mockResolvedValue(undefined),
     stopColor: vi.fn().mockResolvedValue(undefined),
     nudgeRefresh: vi.fn(async () => ({ ok: true, stderr: '' })),
@@ -156,6 +158,7 @@ function makeHarness(
     bringUpColor: mocks.bringUpColor,
     waitColorReady: mocks.waitColorReady,
     setActiveBackend: mocks.setActiveBackend,
+    beginColorDrain: mocks.beginColorDrain,
     drainBackend: mocks.drainBackend,
     stopColor: mocks.stopColor,
     watch: (path, onEvent) => {
@@ -451,15 +454,81 @@ describe('proxy stack supervision', () => {
       h.mocks.log.mockClear();
 
       const rejected = (time: string) =>
-        `envoy-1  | CFGM|term|${time}|api.anthropic.com|api.anthropic.com|via_upstream|401|-|10|100`;
+        `envoy-1  | CFGM|term|${time}|api.anthropic.com|api.anthropic.com|via_upstream|503|-|10|100|401`;
       h.feedLogLine(rejected('2026-07-10T12:00:01'));
       h.feedLogLine(rejected('2026-07-10T12:00:02'));
 
       expect(h.mocks.log.mock.calls.map((c) => c[0])).toEqual([
         '12:00:01  ALLOW CRED  api.anthropic.com:443',
-        '12:00:01  AUTH REJECTED  api.anthropic.com:443  upstream returned 401',
-        '12:00:02  AUTH REJECTED  api.anthropic.com:443  upstream returned 401',
+        '12:00:01  AUTH REJECTED  api.anthropic.com:443  upstream returned 401 (guest was sent 503)',
+        '12:00:02  AUTH REJECTED  api.anthropic.com:443  upstream returned 401 (guest was sent 503)',
       ]);
+    });
+
+    it('prints rejections the old color flushes as it stops, but not its other traffic', async () => {
+      const h = makeHarness({ accessToken: 'A', expiresAt: 60 * MIN });
+      void runHostingLoop(baseConfig([h.channelConfig]), h.deps);
+      await flush();
+      h.mocks.log.mockClear();
+
+      const feedBlue = h.mocks.startLogStream.mock.calls[0][1] as (raw: string) => void;
+      let blueFollowed = true;
+      h.mocks.stopLogStream.mockImplementation(async (color: Color) => {
+        if (color === 'blue') blueFollowed = false;
+      });
+      h.mocks.stopColor.mockImplementation(async () => {
+        if (!blueFollowed) return;
+        feedBlue(PASS_LINE);
+        feedBlue(
+          'envoy-1  | CFGM|term|2026-07-10T12:00:03|api.anthropic.com|api.anthropic.com|via_upstream|503|-|10|100|401',
+        );
+      });
+
+      h.creds.value = { accessToken: 'B', expiresAt: 60 * MIN };
+      h.fireCredentials();
+      await flush();
+
+      const logged = h.mocks.log.mock.calls.map((c) => c[0]);
+      expect(logged).toContain(
+        '12:00:03  AUTH REJECTED  api.anthropic.com:443  upstream returned 401 (guest was sent 503)',
+      );
+      expect(logged).not.toContain('12:00:00  ALLOW PASS  pypi.org:443');
+      expect(blueFollowed).toBe(false);
+    });
+
+    it('starts draining the old color only after new connections go to the new one', async () => {
+      const h = makeHarness({ accessToken: 'A', expiresAt: 60 * MIN });
+      void runHostingLoop(baseConfig([h.channelConfig]), h.deps);
+      await flush();
+      const bluePorts = h.mocks.setActiveBackend.mock.calls[0][0];
+
+      h.creds.value = { accessToken: 'B', expiresAt: 60 * MIN };
+      h.fireCredentials();
+      await flush();
+
+      expect(h.mocks.beginColorDrain.mock.calls).toEqual([[bluePorts]]);
+      const [flipped] = h.mocks.setActiveBackend.mock.invocationCallOrder.slice(-1);
+      const [drainBegun] = h.mocks.beginColorDrain.mock.invocationCallOrder;
+      const [drainWaited] = h.mocks.drainBackend.mock.invocationCallOrder;
+      expect(flipped).toBeLessThan(drainBegun);
+      expect(drainBegun).toBeLessThan(drainWaited);
+    });
+
+    it('still completes the swap when the old color does not confirm draining', async () => {
+      const h = makeHarness({ accessToken: 'A', expiresAt: 60 * MIN });
+      h.mocks.beginColorDrain.mockResolvedValue(false);
+      void runHostingLoop(baseConfig([h.channelConfig]), h.deps);
+      await flush();
+
+      h.creds.value = { accessToken: 'B', expiresAt: 60 * MIN };
+      h.fireCredentials();
+      await flush();
+
+      expect(h.mocks.error).toHaveBeenCalledWith(
+        expect.stringContaining('the old proxy (blue) did not confirm draining'),
+      );
+      expect(h.mocks.stopColor).toHaveBeenCalledWith('blue');
+      expect(h.mocks.log).toHaveBeenCalledWith('run-hosting: swap complete — now serving green');
     });
 
     it('alternates the active color across successive swaps', async () => {

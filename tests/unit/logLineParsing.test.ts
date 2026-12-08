@@ -4,7 +4,7 @@ import { parseLine } from '../../src/runHosting/parseLine';
 describe('access-log line parsing', () => {
   it('parses a well-formed CFGM line', () => {
     const line =
-      'CFGM|term|2026-07-06T12:04:31|api.anthropic.com|api.anthropic.com|via_upstream|200|-|842|1531';
+      'CFGM|term|2026-07-06T12:04:31|api.anthropic.com|api.anthropic.com|via_upstream|200|-|842|1531|-';
     expect(parseLine(line)).toEqual({
       pathId: 'term',
       time: '2026-07-06T12:04:31',
@@ -15,7 +15,16 @@ describe('access-log line parsing', () => {
       responseFlags: '-',
       duration: '842',
       bytesSent: '1531',
+      replacedStatus: '-',
     });
+  });
+
+  it('parses the upstream status a term line reports as replaced', () => {
+    expect(
+      parseLine(
+        'CFGM|term|2026-07-06T12:04:31|api.anthropic.com|api.anthropic.com|via_upstream|503|-|8|15|401',
+      ),
+    ).toMatchObject({ responseCode: '503', replacedStatus: '401' });
   });
 
   it('tolerates a docker compose log prefix before the marker', () => {
@@ -64,8 +73,9 @@ describe('access-log line parsing', () => {
     ).toBeNull();
   });
 
-  it('returns null for a non-cand line with 11 fields', () => {
-    expect(parseLine('CFGM|term|t|s|a|d|x|x|x|x|x')).toBeNull();
+  it('returns null for a line with more fields than its path carries', () => {
+    expect(parseLine('CFGM|pass|t|s|a|d|x|x|x|x|x')).toBeNull();
+    expect(parseLine('CFGM|term|t|s|a|d|x|x|x|x|x|x')).toBeNull();
   });
 
   it('parses a well-formed mcp line', () => {

@@ -86,6 +86,24 @@ describe('access-log line classification', () => {
     ]);
   });
 
+  it('adds AUTH REJECTED when the proxy replaced an upstream 401', () => {
+    expect(
+      classify(
+        line({ serverName: 'api.anthropic.com', responseCode: '503', replacedStatus: '401' }),
+      )[1],
+    ).toEqual({
+      time: '2026-07-06T12:00:00',
+      tag: 'AUTH REJECTED',
+      domain: 'api.anthropic.com',
+      port: 443,
+      guestStatus: '503',
+    });
+    // A genuine upstream 503 is not a rejection.
+    expect(
+      classify(line({ serverName: 'api.anthropic.com', responseCode: '503', replacedStatus: '-' })),
+    ).toHaveLength(1);
+  });
+
   it('adds AUTH REJECTED when a credential-injected host returns 401', () => {
     expect(
       classify(line({ pathId: 'term', serverName: 'api.anthropic.com', responseCode: '401' })),
