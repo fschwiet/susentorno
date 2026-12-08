@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { assignAndroidDevice, clearAndroidSetup } from '../../src/android/androidSetup';
 import { readAndroidAssignment } from '../../src/android/assignment';
+import { createUsbipd } from '../../src/android/usbipd';
 import { envPaths } from '../../src/envPaths';
 import { createRealPowerShellExec } from '../../src/guestSetup/powerShellExec';
 import { queryAdbFirewallRule } from '../../src/hostNetwork/adbFirewallRule';
@@ -26,6 +27,8 @@ const deps = () => ({
   exec,
   paths: envPaths(cwd),
   homedir: homedir(),
+  // Only emulator assignments are exercised here, which never ask usbipd-win anything.
+  usb: createUsbipd(async () => ({ exitCode: null, stdout: '', stderr: '', missing: true })),
   // This tier has no Docker; the proxy-stack tier prepares and runs the real image.
   prepareTools: async () => {},
 });

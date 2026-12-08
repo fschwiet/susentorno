@@ -1,0 +1,37 @@
+{
+  "_provenance": "CAPTURED from a real usbipd-win 5.3.0 in the same disposable guest as the firewall rule, with no USB device attached, run elevated through PowerShell Direct. Output is stdout+stderr merged, as 2>&1 gave it. The version string is from `usbipd --version`.",
+  "commands": {
+    "--version": {
+      "exit": 0,
+      "output": "5.3.0-54+Branch.master.Sha.aa3db8b82c4cb5071fd31bc54211606c70886912.aa3db8b82c4cb5071fd31bc54211606c70886912"
+    },
+    "state": {
+      "exit": 0,
+      "output": "{\n  \"Devices\": []\n}"
+    },
+    "list": {
+      "exit": 0,
+      "output": "Connected:\nBUSID  VID:PID    DEVICE                                                        STATE\n\nPersisted:\nGUID                                  DEVICE\n"
+    },
+    "bind --busid 1-1": {
+      "exit": 1,
+      "output": "usbipd: error: There is no device with busid '1-1'."
+    },
+    "unbind --busid 1-1": {
+      "exit": 1,
+      "output": "usbipd: error: There is no device with busid '1-1'."
+    },
+    "unbind --guid 00000000-0000-0000-0000-000000000000": {
+      "exit": 1,
+      "output": "usbipd: error: There is no device with guid '00000000-0000-0000-0000-000000000000'."
+    },
+    "attach --wsl --busid 1-1": {
+      "exit": 1,
+      "output": "usbipd: error: There is no device with busid '1-1'."
+    },
+    "bind --busid x": {
+      "exit": 2,
+      "output": "Cannot parse argument 'x' for option '--busid' as expected type 'T'.\nSystem.Management.Automation.RemoteException\nusbipd-win 5.3.0\n\nDescription:\n  Registers a single USB device for sharing, so it can be attached to other machines. Unless the '--force' option is used, shared devices remain available to the host until they are attached to another machine.\n  \n  Exactly one of the options '--busid' or '--hardware-id' is required.\n\nUsage:\n  usbipd bind [options]\n\nOptions:\n  -b, --busid <BUSID>          Share device having <BUSID>\n  -f, --force                  Force binding; the host cannot use the device\n  -i, --hardware-id <VID:PID>  Share device having <VID>:<PID>\n  -?, -h, --help               Show help and usage information\n"
+    }
+  }
+}

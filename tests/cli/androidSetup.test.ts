@@ -33,7 +33,9 @@ describe('susentorno android-setup: command surface', () => {
       '--isolation-name <name>',
       '--clear',
       'elevated (Administrator)',
-      'USB assignment is not available yet',
+      '--serial <usb-serial>',
+      'usbipd-win',
+      'Enable USB debugging on the phone first',
       'Requires Docker',
     ]) {
       expect(help, phrase).toContain(phrase);
@@ -60,10 +62,28 @@ describe('susentorno android-setup: command surface', () => {
     expect(stderr).toContain('cannot be used with option');
   });
 
-  it('says USB assignment is not available yet when given neither', async () => {
+  it.each([
+    ['a$(calc)', 'is not a usable USB serial'],
+    ['5&109d12e&0&1', 'is not a usable USB serial'],
+  ])('refuses the unsafe --serial %s before reading anything', async (serial, reason) => {
+    const { exitCode, stderr } = await androidSetup('--serial', serial);
+    expect(exitCode).toBe(1);
+    expect(stderr).toContain(reason);
+  });
+
+  it.each([['--clear'], ['--emulator-endpoint', '127.0.0.1:5555']])(
+    'refuses --serial together with %s',
+    async (...other) => {
+      const { exitCode, stderr } = await androidSetup('--serial', 'ABC123', ...other);
+      expect(exitCode).toBe(1);
+      expect(stderr).toContain('cannot be used with option');
+    },
+  );
+
+  it('names a missing environment when given no device', async () => {
     const { exitCode, stderr } = await androidSetup();
     expect(exitCode).toBe(1);
-    expect(stderr).toContain('USB assignment is not available yet');
+    expect(stderr).toContain("run 'susentorno init' first");
   });
 });
 

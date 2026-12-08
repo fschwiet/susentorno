@@ -42,6 +42,7 @@ function fakeHost() {
         { isolationName: 'test', ...options },
         {
           exec: { run: async (command) => respond(command) },
+          usbipdRun: async () => ({ exitCode: null, stdout: '', stderr: '', missing: true }),
           cwd,
           prepareTools: async ({ notify }) => {
             if (host.toolsFail) throw new AdbToolsError('Docker is not available. Start it.');
@@ -198,10 +199,10 @@ describe('android-setup refusals change nothing', () => {
     expect(existsSync(envPaths(cwd).androidDir)).toBe(false);
   });
 
-  it('says USB assignment is not available yet when no device is given', async () => {
+  it('needs usbipd-win to assign a USB phone, and says so before changing anything', async () => {
     const host = fakeHost();
     expect(await host.run({})).toBe(1);
-    expect(host.err.join('\n')).toContain('USB assignment is not available yet');
+    expect(host.err.join('\n')).toContain('usbipd-win is not installed');
     expect(host.changes).toBe(0);
   });
 

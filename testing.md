@@ -111,3 +111,7 @@ Support code used by more than one tier lives at the root of `tests/`, including
 The proxy-stack and guest suites create their throwaway environment under `test-results/.susentorno`. They do not use a repository-root `.susentorno`. A root `.susentorno` may be a manually created, long-running environment and must not be treated as disposable test residue.
 
 The guest tier's startup and teardown sweeps cover both of its isolation names, `test` and `adb-other`: the VMs, host networks, firewall rules, ADB containers, assignments and the emulator. They also remove an Envoy container left by an aborted run, but only one labelled as belonging to the test environment under `test-results`, so a developer's own environment keeps its container.
+
+## usbipd-win fixtures
+
+`tests/fixtures/usbipd-win/` holds output captured from a real usbipd-win 5.3.0: the firewall rule its installer creates and the output of its commands with no device attached, both taken in a disposable Windows guest. Every other usbipd-win fixture in the `unit` tests, such as the JSON of `usbipd state` with a phone in it, was written from the project's documentation and source at tag `v5.3.0`, and is labelled that way in `tests/unit/android/fakeUsbipd.ts`. No real phone has produced any of them yet. When a real capture replaces one, change its label.

@@ -14,6 +14,16 @@ import {
   parseEmulatorEndpoint,
   type AssignedDevice,
 } from '../android/assignment';
+import {
+  createUsbipd,
+  isUsbSerial,
+  printable,
+  realUsbipdRun,
+  type UsbListing,
+  type Usbipd,
+  type UsbipdRun,
+} from '../android/usbipd';
+import { PromptEndedError, promptText } from '../cliPrompt';
 import { ENV_DIR_NAME, envPaths, hasEnvironment } from '../envPaths';
 import { isElevated } from '../guestSetup/elevationCheck';
 import { createRealPowerShellExec, type PowerShellExec } from '../guestSetup/powerShellExec';
@@ -25,12 +35,18 @@ const COMMAND = 'android-setup';
 export interface AndroidSetupCommandOptions {
   isolationName?: string;
   emulatorEndpoint?: AssignedDevice;
+  /** Skips the interactive choice of USB phone. */
+  serial?: string;
   clear?: boolean;
 }
 
 /** What the command needs from the machine it runs on; tests supply fakes. */
 export interface AndroidSetupEnvironment {
   exec: PowerShellExec;
+  /** Runs usbipd.exe; the process boundary of the USB adapter. */
+  usbipdRun: UsbipdRun;
+  /** Absent when there is no terminal to choose at. */
+  ask?: (question: string) => Promise<string>;
   cwd: string;
   homedir: string;
   interfaces?: NodeJS.Dict<NetworkInterfaceInfo[]>;
@@ -50,12 +66,6 @@ export async function executeAndroidSetup(
     return 1;
   };
 
-  if (!options.clear && !options.emulatorEndpoint) {
-    return fail(
-      'USB assignment is not available yet. Pass --clear to remove a saved assignment, ' +
-        'or --emulator-endpoint to assign an emulator (test use only).',
-    );
-  }
   if (!(await isElevated(env.exec))) {
     return fail(
       'this command requires an elevated (Administrator) PowerShell/terminal — re-run it from one.',
@@ -65,8 +75,10 @@ export async function executeAndroidSetup(
     return fail(`no ${ENV_DIR_NAME} in ${env.cwd} — run 'susentorno init' first`);
   }
 
+  const usb = createUsbipd(env.usbipdRun);
   const deps = {
     exec: env.exec,
+    usb,
     paths: envPaths(env.cwd),
     homedir: env.homedir,
     interfaces: env.interfaces,
@@ -84,9 +96,19 @@ export async function executeAndroidSetup(
       );
       return 0;
     }
-    const cleared = await clearAndroidSetup(deps, options.isolationName);
-    reportCleared(env, cleared);
-    return cleared.ruleError === undefined ? 0 : fail(cleared.ruleError);
+    if (options.clear) {
+      const cleared = await clearAndroidSetup(deps, options.isolationName);
+      reportCleared(env, cleared);
+      const usbError = cleared.usb?.kind === 'failed' ? cleared.usb.error : undefined;
+      const failure = [cleared.ruleError, usbError].filter(Boolean).join(' ');
+      return failure === '' ? 0 : fail(failure);
+    }
+    const serial = options.serial ?? (await chooseUsbPhone(env, usb));
+    reportAssigned(
+      env,
+      await assignAndroidDevice(deps, options.isolationName, { kind: 'usb', serial }),
+    );
+    return 0;
   } catch (error) {
     if (
       error instanceof HostNetworkError ||
@@ -96,6 +118,57 @@ export async function executeAndroidSetup(
       return fail(error.message);
     }
     throw error;
+  }
+}
+
+/** Lists the candidates and asks which one. Throws, with nothing changed, unless the answer is one of them. */
+async function chooseUsbPhone(env: AndroidSetupEnvironment, usb: Usbipd): Promise<string> {
+  const listing = await usb.listCandidates();
+  showListing(env, listing);
+  if (listing.candidates.length === 0) {
+    throw new AndroidAssignmentError(
+      'No USB device with a usable serial is connected. Plug the phone in, enable USB debugging, ' +
+        'unlock it, and rerun. Turn USB debugging on first: it can make the phone appear as a different USB device.',
+    );
+  }
+  if (!env.ask) {
+    throw new AndroidAssignmentError(
+      'there is no terminal to choose at. Pass --serial <usb-serial> with one of the serials above.',
+    );
+  }
+  let answer: string;
+  try {
+    answer = (
+      await env.ask(`Number of the phone to assign [1-${listing.candidates.length}]`)
+    ).trim();
+  } catch (error) {
+    if (error instanceof PromptEndedError) {
+      throw new AndroidAssignmentError(
+        'input ended before a phone was chosen. Nothing was changed.',
+      );
+    }
+    throw error;
+  }
+  const index = /^\d+$/.test(answer) ? Number(answer) : 0;
+  if (index < 1 || index > listing.candidates.length) {
+    throw new AndroidAssignmentError(
+      `'${printable(answer, 20)}' is not one of the numbers listed. Nothing was changed.`,
+    );
+  }
+  return listing.candidates[index - 1].serial;
+}
+
+function showListing(env: AndroidSetupEnvironment, { candidates, unusable }: UsbListing): void {
+  env.out(`${COMMAND}: connected USB devices that can be assigned:`);
+  candidates.forEach((candidate, index) => {
+    const state = candidate.attached ? ', attached' : candidate.bound ? ', already bound' : '';
+    env.out(
+      `  ${index + 1}) ${candidate.description} (${candidate.vidPid}) serial ${candidate.serial}, bus ${candidate.busId}${state}`,
+    );
+  });
+  if (unusable.length > 0) env.out(`${COMMAND}: not offered:`);
+  for (const device of unusable) {
+    env.out(`  bus ${device.busId} ${device.description}: ${device.reason}`);
   }
 }
 
@@ -110,12 +183,48 @@ function reportAssigned(env: AndroidSetupEnvironment, result: AssignDeviceResult
   };
   env.out(`${COMMAND}: ${messages[result.change]}`);
   env.out(`  The host firewall admits guests to ${result.hostIp}:${ADB_SSH_PORT}.`);
+  const usb = result.usb;
+  if (!usb) return;
+  env.out(
+    `  usbipd-win: ${usb.newlyBound ? 'bound' : 'was already bound:'} bus ${usb.busId}. USB/IP (TCP 3240) is limited to ` +
+      `${usb.wsl.adapterAlias} (${usb.wsl.address}), and the effective firewall rules were read back to confirm it.`,
+  );
+  if (usb.staleRemoved > 0) {
+    env.out(
+      `  Removed ${usb.staleRemoved} earlier bind(s) of this phone under a different USB product.`,
+    );
+  }
+  if (usb.previousPhoneUnbound) {
+    env.out(`  Unbound the previous phone ${usb.previousPhoneUnbound}.`);
+  }
+  for (const warning of usb.warnings) env.err(`${COMMAND}: warning from usbipd-win: ${warning}`);
+  if (usb.previousPhoneError) {
+    env.err(`${COMMAND}: warning: the previous phone is still bound: ${usb.previousPhoneError}`);
+  }
+  if (usb.adbProcesses.length > 0) {
+    env.err(
+      `${COMMAND}: warning: adb.exe is running on this host (process ${usb.adbProcesses.join(', ')}). ` +
+        "It can hold the phone so it cannot be attached to WSL. Stop it with 'adb kill-server'.",
+    );
+  }
 }
 
 function reportCleared(env: AndroidSetupEnvironment, result: ClearAndroidSetupResult): void {
   env.out(
     `${COMMAND}: ${result.assignmentRemoved ? 'cleared the assignment and its keys.' : 'no assignment was saved.'}`,
   );
+  if (result.usb?.kind === 'unbound') {
+    env.out(
+      result.usb.removed > 0
+        ? `  removed the USB/IP bind of USB phone ${result.usb.serial}.`
+        : `  USB phone ${result.usb.serial} had no USB/IP bind to remove.`,
+    );
+  } else if (result.usb?.kind === 'unreadable') {
+    env.err(
+      `${COMMAND}: warning: the saved assignment was unreadable, so any USB/IP bind of its phone was not removed. ` +
+        "List binds with 'usbipd list' and remove one with 'usbipd unbind --guid <guid>' in an elevated terminal.",
+    );
+  }
   if (result.endpoint === 'down') return;
   const state =
     result.endpoint === 'listening'
@@ -125,6 +234,15 @@ function reportCleared(env: AndroidSetupEnvironment, result: ClearAndroidSetupRe
     `${COMMAND}: ${state} Keep the phone unplugged until it is down: ` +
       `stop run-hosting, then rerun '${COMMAND} --clear' to check.`,
   );
+}
+
+function parseSerialOption(value: string): string {
+  if (!isUsbSerial(value)) {
+    throw new InvalidArgumentError(
+      `'${printable(value, 40)}' is not a usable USB serial: use 1 to 64 letters, digits, dots, hyphens or underscores`,
+    );
+  }
+  return value;
 }
 
 function parseEmulatorEndpointOption(value: string): AssignedDevice {
@@ -140,16 +258,27 @@ export function registerAndroidSetup(program: Command): void {
   program
     .command(COMMAND)
     .description(
-      'Assign one Android device to this environment for the selected host network: download ' +
-        'the pinned Android SDK Platform-Tools, build the ADB image, save the assignment with its keys, and ' +
-        'open the host firewall for the ADB service. Requires Docker. USB assignment is not available ' +
-        'yet. Requires an elevated (Administrator) PowerShell/terminal. Rerunning for the same device keeps its ' +
-        'keys and repairs the firewall rule; a different device replaces the assignment and every key.',
+      'Assign one USB phone to this environment for the selected host network. Lists the connected USB ' +
+        'devices and asks which one (or pass --serial), binds it with usbipd-win, limits the usbipd-win ' +
+        'firewall rule to the WSL network and confirms it, downloads the pinned Android SDK Platform-Tools, ' +
+        'builds the ADB image, saves the assignment with its keys, and opens the host firewall for the ADB ' +
+        'service. Enable USB debugging on the phone first. Requires Docker, usbipd-win and an elevated ' +
+        '(Administrator) PowerShell/terminal. Rerunning for the same phone keeps its keys and repairs the ' +
+        'bind and firewall rules; a different phone replaces the assignment and every key. --clear also ' +
+        'removes the bind, and works with the phone unplugged.',
     )
     .option(
       '--isolation-name <name>',
       'Host network to assign the device to, as passed to create-host-network ' +
         '(letters, digits, and hyphens only); omit for the default one',
+    )
+    .addOption(
+      new Option(
+        '--serial <usb-serial>',
+        'assign the connected USB phone with this serial without asking; a missing, duplicated or unsafe serial is refused',
+      )
+        .argParser(parseSerialOption)
+        .conflicts(['emulatorEndpoint', 'clear']),
     )
     .option(
       '--emulator-endpoint <host:port>',
@@ -159,12 +288,14 @@ export function registerAndroidSetup(program: Command): void {
     .addOption(
       new Option(
         '--clear',
-        'remove the saved assignment, its keys, and the firewall rule',
+        'remove the saved assignment, its keys, the ADB firewall rule and the USB/IP bind (the phone may be unplugged)',
       ).conflicts('emulatorEndpoint'),
     )
     .action(async (options: AndroidSetupCommandOptions) => {
       process.exitCode = await executeAndroidSetup(options, {
         exec: createRealPowerShellExec(),
+        usbipdRun: realUsbipdRun,
+        ask: process.stdin.isTTY ? (question) => promptText(question) : undefined,
         cwd: process.cwd(),
         homedir: homedir(),
         prepareTools: prepareAdbTools,

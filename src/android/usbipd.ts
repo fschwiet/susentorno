@@ -1,0 +1,577 @@
+/**
+ * Everything susentorno knows about usbipd-win, and about the Windows Firewall rule
+ * that lets USB/IP in, lives in this module. If a physical check shows that
+ * usbipd-win behaves differently, this is the one place to change.
+ *
+ * Sources, all of dorssel/usbipd-win at tag v5.3.0 (commit aa3db8b82c4cb5071fd31bc54211606c70886912):
+ *  - Usbipd/CommandHandlersCli.cs: `bind` and `unbind` act on a bus ID, a VID:PID or a GUID;
+ *    `bind` only records the device in the registry and leaves it with Windows until it is
+ *    attached; `unbind --guid` works for a device that is unplugged; `state` prints the JSON.
+ *  - Usbipd.Automation/Device.cs and State.cs: the shape of that JSON (PascalCase names).
+ *  - Usbipd/ExitCode.cs: 0 success, 1 failure, 2 parse error, 3 access denied, 4 canceled.
+ *  - Usbipd/ConsoleTools.cs: messages go to stderr as `usbipd: <level>: <text>`.
+ *  - Installer/Server.wxs: the installer's firewall rule, named `usbipd`, TCP 3240, all
+ *    profiles, scope localSubnet, tied to usbipd.exe. Reproduced by a real install in a
+ *    disposable guest: tests/fixtures/usbipd-win/captured-v5.3.0-firewall-rule.json.
+ *  - Usbipd/Wsl.cs: in NAT mode `attach --wsl` reaches the host at the WSL network's gateway.
+ *  - Microsoft Learn, "USB Device Registry Entries": a device with a serial has the instance
+ *    ID USB\VID_xxxx&PID_xxxx\<serial>; one without gets a generated one containing `&`.
+ *
+ * Bus IDs and GUIDs are locators for the current attachment. They are never saved, and
+ * the serial never becomes part of a command line: usbipd only ever gets a bus ID or a
+ * GUID that this module read from its own `state` output and validated.
+ */
+import { execa } from 'execa';
+import { existsSync } from 'node:fs';
+import type { NetworkInterfaceInfo } from 'node:os';
+import path from 'node:path';
+import type { PowerShellExec } from '../guestSetup/powerShellExec';
+import { quoteForPowerShell } from '../guestSetup/quoteForPowerShell';
+import { AndroidAssignmentError } from './assignment';
+
+/** A usbipd-win condition the operator has to correct; commands print the message as it is. */
+export class UsbipdError extends AndroidAssignmentError {}
+
+/** usbipd.exe was not found. */
+export class UsbipdMissingError extends UsbipdError {}
+
+export const USBIP_PORT = 3240;
+/** The display name the installer gives its firewall rule. */
+export const USBIPD_RULE_DISPLAY_NAME = 'usbipd';
+
+const INSTALL_FIX =
+  'usbipd-win is not installed. Install it as an administrator, for example ' +
+  "'winget install --exact dorssel.usbipd-win', or from https://github.com/dorssel/usbipd-win/releases, " +
+  'then rerun.';
+
+/**
+ * Serial text is chosen by whoever made the device, so only a conservative alphabet is
+ * accepted. That also rules out every Windows-generated instance ID, which contains `&`.
+ */
+const SERIAL_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
+export const isUsbSerial = (value: string): boolean => SERIAL_PATTERN.test(value);
+
+/** Control and format characters (including bidi overrides) become `?`; long text is cut. */
+export function printable(text: string, max = 80): string {
+  const clean = text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '?');
+  return clean.length > max ? `${clean.slice(0, max)}...` : clean;
+}
+
+export interface UsbipdRunResult {
+  /** Null when the program could not be started. */
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  /** usbipd.exe does not exist. */
+  missing?: boolean;
+}
+
+/** Runs usbipd.exe with these arguments, no shell involved. */
+export type UsbipdRun = (args: string[]) => Promise<UsbipdRunResult>;
+
+/**
+ * Finds usbipd.exe on the PATH, then in the installer's default folder, since the
+ * installer's PATH change only reaches processes started after it. The file is looked
+ * for here rather than left to the spawn, because Windows would otherwise hand a missing
+ * program to cmd.exe, which reports it as an ordinary failure with exit code 1.
+ */
+function findUsbipdExe(): string | undefined {
+  const folders = (process.env.PATH ?? '').split(path.delimiter).filter((folder) => folder !== '');
+  folders.push(path.join(process.env.ProgramW6432 ?? 'C:\\Program Files', 'usbipd-win'));
+  return folders.map((folder) => path.join(folder, 'usbipd.exe')).find((file) => existsSync(file));
+}
+
+/** Thin execa wrapper with no unit test of its own, like the other real executors. */
+export const realUsbipdRun: UsbipdRun = async (args) => {
+  const file = findUsbipdExe();
+  if (!file) return { exitCode: null, stdout: '', stderr: '', missing: true };
+  const result = await execa(file, args, { reject: false, timeout: 60_000, windowsHide: true });
+  return {
+    exitCode: result.exitCode ?? null,
+    stdout: result.stdout ?? '',
+    stderr: result.stderr || result.shortMessage || '',
+  };
+};
+
+export interface UsbipdDevice {
+  instanceId: string;
+  description: string;
+  /** Present while the device is plugged in. */
+  busId: string | null;
+  /** Present while the device is bound, plugged in or not. */
+  persistedGuid: string | null;
+  attached: boolean;
+  /** The serial from the instance ID; null when Windows made the ID up or it is unsafe. */
+  serial: string | null;
+  /** `18D1:4EE7`. */
+  vidPid: string | null;
+}
+
+export interface UsbCandidate {
+  serial: string;
+  vidPid: string;
+  description: string;
+  busId: string;
+  bound: boolean;
+  attached: boolean;
+}
+
+export interface UnusableDevice {
+  busId: string;
+  description: string;
+  reason: string;
+}
+
+export interface UsbListing {
+  candidates: UsbCandidate[];
+  unusable: UnusableDevice[];
+}
+
+export interface BindResult {
+  busId: string;
+  /** False when the phone was already bound, so a rollback must leave the bind alone. */
+  newlyBound: boolean;
+  /** Binds of the same serial under another USB product, removed as stale. */
+  staleRemoved: number;
+  /** Warnings usbipd printed, safe to show. */
+  warnings: string[];
+}
+
+const BUS_ID = /^[1-9][0-9]*-[1-9][0-9]*$/;
+const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const INSTANCE_ID = /^USB\\VID_([0-9A-F]{4})&PID_([0-9A-F]{4})\\([^\\]+)$/i;
+
+export function createUsbipd(run: UsbipdRun) {
+  async function call(args: string[]): Promise<UsbipdRunResult> {
+    const result = await run(args);
+    if (result.missing) throw new UsbipdMissingError(INSTALL_FIX);
+    return result;
+  }
+
+  async function readState(): Promise<UsbipdDevice[]> {
+    const result = await call(['state']);
+    const devices = result.exitCode === 0 ? parseState(result.stdout) : null;
+    if (!devices) {
+      throw new UsbipdError(
+        `usbipd state gave unexpected output (exit ${result.exitCode}): ` +
+          `${printable(result.stderr || result.stdout, 200)}. Check that usbipd-win 5.x is installed and its service is running.`,
+      );
+    }
+    return devices;
+  }
+
+  /** The one plugged-in device with this serial. Serials match without regard to case, as Windows treats instance IDs. */
+  async function locate(serial: string): Promise<UsbipdDevice> {
+    requireSerial(serial);
+    const matches = (await readState()).filter(
+      (device) => device.busId !== null && sameSerial(device.serial, serial),
+    );
+    if (matches.length === 0) {
+      throw new UsbipdError(
+        `no connected USB device has the serial ${serial}. Plug the phone in, enable USB debugging, ` +
+          `and unlock it, then rerun. Windows may show it under another serial, or none, until USB debugging is on.`,
+      );
+    }
+    if (matches.length > 1) {
+      throw new UsbipdError(
+        `${matches.length} connected devices have the serial ${serial} (bus IDs ${matches.map((m) => m.busId).join(', ')}). ` +
+          'The assignment must identify one phone. Unplug the others, then rerun.',
+      );
+    }
+    return matches[0];
+  }
+
+  async function unbindGuid(guid: string): Promise<boolean> {
+    const result = await call(['unbind', '--guid', guid]);
+    return result.exitCode === 0;
+  }
+
+  return {
+    /** Throws UsbipdMissingError, naming the fix, when usbipd-win is absent. */
+    async requireInstalled(): Promise<void> {
+      await call(['--version']);
+    },
+
+    /** Windows USB visibility for ticket 20 as well: needs no elevation. */
+    readState,
+
+    /** The one plugged-in device with this serial; refuses a missing, duplicated or unsafe serial. */
+    locate,
+
+    async listCandidates(): Promise<UsbListing> {
+      const connected = (await readState()).filter((device) => device.busId !== null);
+      const candidates: UsbCandidate[] = [];
+      const unusable: UnusableDevice[] = [];
+      for (const device of connected) {
+        const busId = device.busId!;
+        if (device.serial === null) {
+          unusable.push({ busId, description: device.description, reason: 'no usable USB serial' });
+        } else if (
+          connected.filter((other) => sameSerial(other.serial, device.serial!)).length > 1
+        ) {
+          unusable.push({
+            busId,
+            description: device.description,
+            reason: 'its serial is not unique',
+          });
+        } else {
+          candidates.push({
+            serial: device.serial,
+            vidPid: device.vidPid!,
+            description: device.description,
+            busId,
+            bound: device.persistedGuid !== null,
+            attached: device.attached,
+          });
+        }
+      }
+      return { candidates, unusable };
+    },
+
+    /**
+     * Shares the phone, by its bus ID, whatever USB product it currently is, and removes
+     * binds the same serial left under an earlier product. Needs elevation.
+     */
+    async bind(serial: string): Promise<BindResult> {
+      const located = await locate(serial);
+      const stale = (await readState()).filter(
+        (device) =>
+          device.persistedGuid !== null &&
+          sameSerial(device.serial, serial) &&
+          device.instanceId !== located.instanceId,
+      );
+      let newlyBound = false;
+      const warnings: string[] = [];
+      if (located.persistedGuid === null) {
+        const result = await call(['bind', '--busid', located.busId!]);
+        if (result.exitCode !== 0) throw bindFailure(result, serial);
+        newlyBound = true;
+        warnings.push(...warningLines(result.stderr));
+        const after = (await readState()).find(
+          (device) => device.instanceId === located.instanceId,
+        );
+        if (after?.persistedGuid == null) {
+          throw new UsbipdError(
+            `usbipd bound bus ID ${located.busId}, but the phone is not shown as bound. ` +
+              'Check that the USBIP Device Host service is running (restart Windows if the installer asked for it), then rerun.',
+          );
+        }
+      }
+      let staleRemoved = 0;
+      for (const device of stale) {
+        if (await unbindGuid(device.persistedGuid!)) staleRemoved++;
+        else
+          warnings.push(
+            `could not remove an earlier bind of this phone (${printable(device.instanceId)})`,
+          );
+      }
+      return { busId: located.busId!, newlyBound, staleRemoved, warnings };
+    },
+
+    /**
+     * Removes every bind recorded for the serial, including a phone that is unplugged.
+     * Needs elevation. A bind that cannot be removed is an error, since the phone would
+     * stay shared.
+     */
+    async unbind(serial: string): Promise<{ removed: number }> {
+      requireSerial(serial);
+      const binds = (await readState()).filter(
+        (device) => device.persistedGuid !== null && sameSerial(device.serial, serial),
+      );
+      let removed = 0;
+      for (const device of binds) {
+        if (!(await unbindGuid(device.persistedGuid!))) {
+          throw new UsbipdError(
+            `could not remove the USB/IP bind of ${serial}. Run 'usbipd unbind --guid ${device.persistedGuid}' in an elevated terminal.`,
+          );
+        }
+        removed++;
+      }
+      return { removed };
+    },
+  };
+}
+
+export type Usbipd = ReturnType<typeof createUsbipd>;
+
+/** Throws UsbipdError unless this is a serial that is safe to carry and print. */
+export function requireSerial(serial: string): void {
+  if (!isUsbSerial(serial)) {
+    throw new UsbipdError(
+      `'${printable(serial, 40)}' is not a usable USB serial. A serial is 1 to 64 letters, digits, dots, ` +
+        'hyphens or underscores; a device whose Windows ID has no real serial cannot be assigned.',
+    );
+  }
+}
+
+function sameSerial(a: string | null, b: string | null): boolean {
+  return a !== null && b !== null && a.toLowerCase() === b.toLowerCase();
+}
+
+function warningLines(stderr: string): string[] {
+  return stderr
+    .split(/\r?\n/)
+    .filter((line) => /: warning: /.test(line))
+    .map((line) => printable(line.replace(/^.*?: warning: /, ''), 200));
+}
+
+function bindFailure(result: UsbipdRunResult, serial: string): UsbipdError {
+  const text = result.stderr + result.stdout;
+  if (result.exitCode === 3 || /requires administrator privileges/i.test(text)) {
+    return new UsbipdError(
+      'binding the phone needs an elevated (Administrator) terminal - rerun from one.',
+    );
+  }
+  if (/There is no device with busid/i.test(text)) {
+    return new UsbipdError(
+      `the phone ${serial} was unplugged while it was being bound. Plug it in and rerun.`,
+    );
+  }
+  return new UsbipdError(
+    `usbipd bind failed (exit ${result.exitCode}): ${printable(text.trim(), 200)}. ` +
+      'If another Windows program has the phone open (an adb.exe server, Android Studio, a phone manager), ' +
+      'close it, then rerun.',
+  );
+}
+
+/** Null when the output is not the documented shape. */
+function parseState(stdout: string): UsbipdDevice[] | null {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(stdout);
+  } catch {
+    return null;
+  }
+  const list = (raw as { Devices?: unknown } | null)?.Devices;
+  if (!Array.isArray(list)) return null;
+  const devices: UsbipdDevice[] = [];
+  for (const item of list as Record<string, unknown>[]) {
+    if (typeof item?.InstanceId !== 'string' || typeof item.Description !== 'string') return null;
+    const busId = typeof item.BusId === 'string' && BUS_ID.test(item.BusId) ? item.BusId : null;
+    const guid =
+      typeof item.PersistedGuid === 'string' && GUID.test(item.PersistedGuid)
+        ? item.PersistedGuid
+        : null;
+    const match = INSTANCE_ID.exec(item.InstanceId);
+    const serial = match && isUsbSerial(match[3]) ? match[3] : null;
+    devices.push({
+      instanceId: item.InstanceId,
+      description: printable(item.Description),
+      busId,
+      persistedGuid: guid,
+      attached: typeof item.ClientIPAddress === 'string' && item.ClientIPAddress !== '',
+      serial,
+      vidPid: match ? `${match[1]}:${match[2]}`.toUpperCase() : null,
+    });
+  }
+  return devices;
+}
+
+/* ---------------------------------------------------------------------------
+ * USB/IP exposure: the Windows Firewall
+ * ------------------------------------------------------------------------- */
+
+/** The WSL 2 network, which is how `attach --wsl` reaches the host in NAT mode. */
+export interface WslNetwork {
+  adapterAlias: string;
+  address: string;
+}
+
+export function findWslNetwork(interfaces: NodeJS.Dict<NetworkInterfaceInfo[]>): WslNetwork {
+  const found = Object.entries(interfaces)
+    .filter(([name]) => name.startsWith('vEthernet (WSL'))
+    .map(([name, infos]) => ({
+      adapterAlias: name,
+      address: infos?.find((info) => info.family === 'IPv4')?.address,
+    }))
+    .filter((entry): entry is WslNetwork => entry.address !== undefined);
+  if (found.length !== 1) {
+    throw new UsbipdError(
+      `could not find exactly one WSL network adapter ('vEthernet (WSL...)') with an IPv4 address (found ${found.length}). ` +
+        'USB/IP can only be limited to the WSL path with WSL 2 in NAT networking mode. Start WSL ' +
+        '(Docker Desktop starts it) and rerun; mirrored networking is not supported.',
+    );
+  }
+  return found[0];
+}
+
+export type UsbipExposure =
+  { state: 'narrow' } | { state: 'too wide' | 'no rule' | 'unknown'; detail: string };
+
+/**
+ * Limits the installer's rule to the WSL network: its interface and the host's address
+ * on it. A rule the user renamed is not found, so the readback has to confirm it.
+ */
+export async function narrowUsbipFirewall(exec: PowerShellExec, wsl: WslNetwork): Promise<void> {
+  const result = await exec.run(
+    `try { Set-NetFirewallRule -DisplayName ${quoteForPowerShell(USBIPD_RULE_DISPLAY_NAME)} ` +
+      `-InterfaceAlias ${quoteForPowerShell(wsl.adapterAlias)} -LocalAddress ${quoteForPowerShell(wsl.address)} ` +
+      `-ErrorAction Stop } catch { Write-Output "ERROR: $($_.Exception.Message)"; exit 1 }`,
+  );
+  if (result.exitCode !== 0) {
+    throw new UsbipdError(
+      `the firewall rule '${USBIPD_RULE_DISPLAY_NAME}' could not be limited to the WSL network: ` +
+        `${printable(result.stdout.replace(/^ERROR: /, '').trim(), 200)}. Repair or reinstall usbipd-win, then rerun.`,
+    );
+  }
+}
+
+interface RuleRow {
+  name: string;
+  displayName: string;
+  enabled: string;
+  direction: string;
+  action: string;
+  protocol: string;
+  localPort: string;
+  interfaceAlias: string;
+  localAddress: string;
+  program: string;
+  /** The package family the rule is limited to (the rule's PackageFamilyName); empty for an ordinary program or service. */
+  package: string;
+  service: string;
+}
+
+/**
+ * Reads the effective inbound rules that can admit TCP 3240 to usbipd.exe, in every
+ * store including group policy, and confirms each is limited to the WSL network. Fails
+ * closed: anything wider, or anything it cannot read, is not narrow. Needs no elevation.
+ */
+export async function checkUsbipExposure(
+  exec: PowerShellExec,
+  wsl: WslNetwork,
+): Promise<UsbipExposure> {
+  // Port filters are read first because "no match" is otherwise an error, which would be
+  // indistinguishable from a failed query. Only filters that can cover the port are expanded.
+  const result = await exec.run(
+    `try { $ErrorActionPreference = 'Stop'; ` +
+      `$rows = @(Get-NetFirewallPortFilter -All -PolicyStore ActiveStore | Where-Object { ` +
+      `$_.Protocol -in 'TCP','Any','6' -and @($_.LocalPort | Where-Object { $_ -eq 'Any' -or $_ -eq '${USBIP_PORT}' -or $_ -like '*-*' }).Count -gt 0 } | ` +
+      `ForEach-Object { $port = $_; $rule = $port | Get-NetFirewallRule; ` +
+      `[ordered]@{ name = "$($rule.Name)"; displayName = "$($rule.DisplayName)"; enabled = "$($rule.Enabled)"; ` +
+      `direction = "$($rule.Direction)"; action = "$($rule.Action)"; protocol = "$($port.Protocol)"; ` +
+      `localPort = (@($port.LocalPort) -join ','); ` +
+      `interfaceAlias = (@(($rule | Get-NetFirewallInterfaceFilter).InterfaceAlias) -join '|'); ` +
+      `localAddress = (@(($rule | Get-NetFirewallAddressFilter).LocalAddress) -join ','); ` +
+      `program = "$(($rule | Get-NetFirewallApplicationFilter).Program)"; ` +
+      `package = "$($rule.PackageFamilyName)"; ` +
+      `service = "$(($rule | Get-NetFirewallServiceFilter).Service)" } }); ` +
+      `ConvertTo-Json -Compress -InputObject $rows } ` +
+      `catch { Write-Output "ERROR: $($_.Exception.Message)"; exit 1 }`,
+  );
+  const rows = result.exitCode === 0 ? parseRuleRows(result.stdout) : null;
+  if (!rows) {
+    return {
+      state: 'unknown',
+      detail: `the firewall rules could not be read: ${printable(result.stdout.trim(), 200)}`,
+    };
+  }
+  const admitting = rows.filter(admitsUsbip);
+  if (admitting.length === 0) {
+    return {
+      state: 'no rule',
+      detail: `no enabled inbound firewall rule admits TCP ${USBIP_PORT} to usbipd`,
+    };
+  }
+  const wide = admitting.filter((rule) => !isLimitedToWsl(rule, wsl));
+  if (wide.length > 0) {
+    const names = wide.map((rule) => `'${printable(rule.displayName, 60)}'`).join(', ');
+    return { state: 'too wide', detail: `${names} admit TCP ${USBIP_PORT} beyond the WSL network` };
+  }
+  return { state: 'narrow' };
+}
+
+function admitsUsbip(rule: RuleRow): boolean {
+  const program = rule.program.toLowerCase();
+  const service = rule.service.toLowerCase();
+  // A rule limited to an app package (the Start menu, Windows Security...) never admits usbipd.exe.
+  const packaged = !['', 'any', '*'].includes(rule.package.toLowerCase());
+  return (
+    !packaged &&
+    ['true', '1'].includes(rule.enabled.toLowerCase()) &&
+    ['inbound', '1'].includes(rule.direction.toLowerCase()) &&
+    ['allow', '2'].includes(rule.action.toLowerCase()) &&
+    ['tcp', 'any', '6'].includes(rule.protocol.toLowerCase()) &&
+    coversPort(rule.localPort) &&
+    (program === 'any' || program === '' || program.endsWith('\\usbipd.exe')) &&
+    (service === 'any' || service === '' || service === 'usbipd')
+  );
+}
+
+function coversPort(localPort: string): boolean {
+  return localPort.split(',').some((token) => {
+    const text = token.trim().toLowerCase();
+    if (text === 'any') return true;
+    const range = /^(\d+)-(\d+)$/.exec(text);
+    if (range) return Number(range[1]) <= USBIP_PORT && USBIP_PORT <= Number(range[2]);
+    return text === String(USBIP_PORT);
+  });
+}
+
+function isLimitedToWsl(rule: RuleRow, wsl: WslNetwork): boolean {
+  const aliases = rule.interfaceAlias.split('|').map((alias) => alias.toLowerCase());
+  const addresses = rule.localAddress.split(',').map((address) => address.trim().toLowerCase());
+  return (
+    aliases.length === 1 &&
+    aliases[0] === wsl.adapterAlias.toLowerCase() &&
+    addresses.every((address) => address === wsl.address.toLowerCase())
+  );
+}
+
+function parseRuleRows(stdout: string): RuleRow[] | null {
+  const text = stdout.trim();
+  if (text === '') return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(parsed)) return null;
+  const fields = [
+    'name',
+    'displayName',
+    'enabled',
+    'direction',
+    'action',
+    'protocol',
+    'localPort',
+    'interfaceAlias',
+    'localAddress',
+    'program',
+    'service',
+  ];
+  const rows: RuleRow[] = [];
+  for (const row of parsed as Record<string, unknown>[]) {
+    // The ActiveStore reports Enabled, Direction and Action as numbers (1 = True and
+    // Inbound, 2 = Allow), the persistent store as names; both are read as text.
+    const isText = (value: unknown): boolean =>
+      typeof value === 'string' || typeof value === 'number';
+    if (!fields.every((field) => isText(row?.[field]))) return null;
+    rows.push({
+      ...(Object.fromEntries(
+        fields.map((field) => [field, String(row[field])]),
+      ) as unknown as RuleRow),
+      package: row.package === undefined || row.package === null ? '' : String(row.package),
+    });
+  }
+  return rows;
+}
+
+/**
+ * Process IDs of adb.exe running on this host. A host ADB server opens a phone through
+ * WinUSB, which is the commonest program to hold one, and usbipd-win cannot attach a device
+ * another program has open. Advisory only.
+ */
+export async function findHostAdbProcesses(exec: PowerShellExec): Promise<number[]> {
+  const result = await exec.run(
+    `try { @(Get-Process -Name adb -ErrorAction SilentlyContinue | ForEach-Object { $_.Id }) -join ',' } ` +
+      `catch { Write-Output "ERROR: $($_.Exception.Message)"; exit 1 }`,
+  );
+  if (result.exitCode !== 0) return [];
+  return result.stdout
+    .trim()
+    .split(',')
+    .filter((id) => /^\d+$/.test(id))
+    .map(Number);
+}
