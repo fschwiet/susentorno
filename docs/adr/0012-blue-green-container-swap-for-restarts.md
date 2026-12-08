@@ -1,6 +1,6 @@
 # Apply proxy changes by a blue/green container swap, not hot-reload
 
-Every proxy configuration change — a credential rotation or network-policy edit — is applied by bringing up a second, idle Envoy container (blue/green), health-gating it on its own admin `/ready`, atomically flipping the forwarder's target to it, then draining and stopping the old one. New connections never hit a dead listener; connections already open on the old color are drained up to a timeout. Both colors run an identical Envoy internally on 443/80/9901 and differ only in the loopback ports they publish, which `run-hosting` allocates per swap.
+Every proxy configuration change — a credential rotation or network-policy edit — is applied by bringing up a second, idle Envoy container (blue/green), health-gating it on its own admin `/ready`, atomically flipping the forwarder's target to it, then draining and stopping the old one. New connections never hit a dead listener; connections already open on the old color are drained up to a timeout. Draining starts with a POST to the old color's admin `/healthcheck/fail`, which makes Envoy answer with `Connection: close`, so a client reusing a kept-alive connection moves to the new color after its next response instead of at the timeout. Both colors run an identical Envoy internally on 443/80/9901 and differ only in the loopback ports they publish, which `run-hosting` allocates per swap.
 
 ## Considered Options
 

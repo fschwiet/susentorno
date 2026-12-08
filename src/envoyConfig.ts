@@ -57,8 +57,8 @@ const AUTH_METADATA_NAMESPACE = 'susentorno.auth';
 
 // Refreshing the host's Claude token invalidates the previous one at once, so until the
 // swap completes the old color injects a dead token. A 401 would make the guest's Claude
-// Code try to refresh its placeholder and report "Login expired"; a 503 is retryable. A
-// retry on a kept-alive connection stays on the old color until the drain closes it. Only
+// Code try to refresh its placeholder and report "Login expired"; a 503 is retryable, and
+// once the swap flips, the old color's drain moves the retry to the new one. Only
 // requests that carried the placeholder are touched: any other 401 is about the guest's
 // own credential. First in the chain so it sees the placeholder before the gate strips it.
 const CLAUDE_REJECTION_LUA = `local PLACEHOLDER = "Bearer ${PLACEHOLDER_ACCESS_TOKEN}"

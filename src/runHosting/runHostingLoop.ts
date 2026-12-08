@@ -53,6 +53,8 @@ export interface RunHostingDeps {
   ) => Promise<WaitResult>;
   /** Point the gateway forwarder at this color's backend ports (the flip). */
   setActiveBackend: (ports: ColorPorts) => void;
+  /** Ask the retired color to close kept-alive connections as it answers; false if it did not confirm. */
+  beginColorDrain: (ports: ColorPorts) => Promise<boolean>;
   /** Wait for the old color's connections to drain, force-closing at timeout. */
   drainBackend: (ports: ColorPorts, timeoutMs: number, signal: AbortSignal) => Promise<void>;
   /** Stop the given color's container. */
@@ -330,6 +332,12 @@ export function runHostingLoop(config: RunHostingConfig, deps: RunHostingDeps): 
                 for (const channel of appliedChannels) channel.commit();
                 if (clearUnique) unique.clear();
                 deps.startLogStream(idle, (raw) => onLogLine(idle, raw));
+                // After the flip, so a client told to reconnect reaches the new color.
+                if (!(await deps.beginColorDrain(oldPorts))) {
+                  deps.error(
+                    `run-hosting: the old proxy (${oldColor}) did not confirm draining — its open connections may linger until the drain timeout`,
+                  );
+                }
                 // Retire the old color once its connections drain (bounded).
                 await deps.drainBackend(oldPorts, config.drainTimeoutMs, shutdownAbort.signal);
                 await deps.stopColor(oldColor).catch(() => {});

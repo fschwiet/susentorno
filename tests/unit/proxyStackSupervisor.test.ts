@@ -74,6 +74,7 @@ interface Harness {
     bringUpColor: ReturnType<typeof vi.fn>;
     waitColorReady: ReturnType<typeof vi.fn>;
     setActiveBackend: ReturnType<typeof vi.fn>;
+    beginColorDrain: ReturnType<typeof vi.fn>;
     drainBackend: ReturnType<typeof vi.fn>;
     stopColor: ReturnType<typeof vi.fn>;
     nudgeRefresh: ReturnType<typeof vi.fn<() => Promise<{ ok: boolean; stderr: string }>>>;
@@ -116,6 +117,7 @@ function makeHarness(
     bringUpColor: vi.fn().mockResolvedValue(undefined),
     waitColorReady: vi.fn().mockResolvedValue({ ready: true }),
     setActiveBackend: vi.fn(),
+    beginColorDrain: vi.fn().mockResolvedValue(true),
     drainBackend: vi.fn().mockResolvedValue(undefined),
     stopColor: vi.fn().mockResolvedValue(undefined),
     nudgeRefresh: vi.fn(async () => ({ ok: true, stderr: '' })),
@@ -156,6 +158,7 @@ function makeHarness(
     bringUpColor: mocks.bringUpColor,
     waitColorReady: mocks.waitColorReady,
     setActiveBackend: mocks.setActiveBackend,
+    beginColorDrain: mocks.beginColorDrain,
     drainBackend: mocks.drainBackend,
     stopColor: mocks.stopColor,
     watch: (path, onEvent) => {
@@ -491,6 +494,41 @@ describe('proxy stack supervision', () => {
       );
       expect(logged).not.toContain('12:00:00  ALLOW PASS  pypi.org:443');
       expect(blueFollowed).toBe(false);
+    });
+
+    it('starts draining the old color only after new connections go to the new one', async () => {
+      const h = makeHarness({ accessToken: 'A', expiresAt: 60 * MIN });
+      void runHostingLoop(baseConfig([h.channelConfig]), h.deps);
+      await flush();
+      const bluePorts = h.mocks.setActiveBackend.mock.calls[0][0];
+
+      h.creds.value = { accessToken: 'B', expiresAt: 60 * MIN };
+      h.fireCredentials();
+      await flush();
+
+      expect(h.mocks.beginColorDrain.mock.calls).toEqual([[bluePorts]]);
+      const [flipped] = h.mocks.setActiveBackend.mock.invocationCallOrder.slice(-1);
+      const [drainBegun] = h.mocks.beginColorDrain.mock.invocationCallOrder;
+      const [drainWaited] = h.mocks.drainBackend.mock.invocationCallOrder;
+      expect(flipped).toBeLessThan(drainBegun);
+      expect(drainBegun).toBeLessThan(drainWaited);
+    });
+
+    it('still completes the swap when the old color does not confirm draining', async () => {
+      const h = makeHarness({ accessToken: 'A', expiresAt: 60 * MIN });
+      h.mocks.beginColorDrain.mockResolvedValue(false);
+      void runHostingLoop(baseConfig([h.channelConfig]), h.deps);
+      await flush();
+
+      h.creds.value = { accessToken: 'B', expiresAt: 60 * MIN };
+      h.fireCredentials();
+      await flush();
+
+      expect(h.mocks.error).toHaveBeenCalledWith(
+        expect.stringContaining('the old proxy (blue) did not confirm draining'),
+      );
+      expect(h.mocks.stopColor).toHaveBeenCalledWith('blue');
+      expect(h.mocks.log).toHaveBeenCalledWith('run-hosting: swap complete — now serving green');
     });
 
     it('alternates the active color across successive swaps', async () => {

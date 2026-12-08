@@ -5,6 +5,7 @@ import type { Command } from 'commander';
 import { readCredentials } from '../runHosting/readCredentials';
 import { readCodexCredentials } from '../runHosting/readCodexCredentials';
 import { writePlainSecret, writeSecret } from '../runHosting/writeSecret';
+import { beginColorDrain } from '../runHosting/beginColorDrain';
 import { nudgeRefresh } from '../runHosting/nudgeRefresh';
 import { nudgeCodexRefresh } from '../runHosting/nudgeCodexRefresh';
 import { rewriteCodexPlaceholderMounts } from '../runHosting/rewriteCodexPlaceholderMounts';
@@ -416,6 +417,7 @@ export function registerRunHosting(program: Command): void {
             ),
           setActiveBackend: (ports: ColorPorts) =>
             gateway.setTarget({ httpsPort: ports.httpsPort, httpPort: ports.httpPort }),
+          beginColorDrain: (ports: ColorPorts) => beginColorDrain(ports.adminPort),
           drainBackend: (ports: ColorPorts, timeoutMs: number, signal: AbortSignal) =>
             gateway.drain(
               { httpsPort: ports.httpsPort, httpPort: ports.httpPort },
