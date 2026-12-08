@@ -26,6 +26,8 @@ import { startDnsResponder } from '../runHosting/dnsResponder';
 import { createServiceStack } from '../runHosting/serviceStack';
 import { AdbOptInError, confirmAdbOptIn, type AdbOptIn } from '../android/adbOptIn';
 import { removeLeftoverAdbContainers } from '../android/adbContainers';
+import { realDockerCli } from '../android/dockerCli';
+import { detachPhoneOnThisHost } from '../android/usbTransport';
 import { startAdbService } from '../android/adbService';
 import { promptText } from '../cliPrompt';
 import { ADB_SSH_PORT } from '../hostNetwork/adbFirewallRule';
@@ -461,7 +463,12 @@ export function registerRunHosting(program: Command): void {
           // The ADB service does this itself. Without it, a killed run's container would
           // keep its hold on the device. Not a reason to stop hosting.
           try {
-            await removeLeftoverAdbContainers(paths, options.isolationName);
+            await removeLeftoverAdbContainers(
+              paths,
+              options.isolationName,
+              realDockerCli,
+              detachPhoneOnThisHost,
+            );
           } catch (err) {
             console.error(
               `run-hosting: could not clean up after an earlier --android run: ${(err as Error).message}`,

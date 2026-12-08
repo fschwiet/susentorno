@@ -8,6 +8,8 @@ import {
   narrowUsbipFirewall,
   isUsbSerial,
   printable,
+  UsbipdDeviceAmbiguousError,
+  UsbipdDeviceMissingError,
   UsbipdError,
   type UsbipdRun,
 } from '../../../src/android/usbipd';
@@ -401,5 +403,75 @@ describe('usbipd firewall exposure against CAPTURED real rules', () => {
     expect(await checkUsbipExposure(readRows(captured.after), other)).toMatchObject({
       state: 'too wide',
     });
+  });
+});
+
+describe('usbipd adapter: attaching and detaching the phone', () => {
+  const ATTACHED = { ...PIXEL, PersistedGuid: GUID_A, ClientIPAddress: '172.26.144.2' };
+
+  it('attaches a bus ID to WSL, once, without auto-attach', async () => {
+    const host = fakeUsbipd([{ ...PIXEL, PersistedGuid: GUID_A }]);
+    await createUsbipd(host.run).attach('2-3');
+    expect(host.calls).toEqual([['attach', '--wsl', '--busid', '2-3']]);
+    expect(host.devices[0].ClientIPAddress).not.toBeNull();
+  });
+
+  it('refuses a bus ID that is not one, before asking usbipd', async () => {
+    const host = fakeUsbipd([]);
+    await expect(createUsbipd(host.run).attach('2-3 --auto-attach')).rejects.toThrow(UsbipdError);
+    expect(host.calls).toEqual([]);
+  });
+
+  it('reports a failed attach with what usbipd said, stripped of control characters', async () => {
+    const run = async () => ({ exitCode: 1, stdout: '', stderr: 'usbipd: error: busy\u001b[2J' });
+    await expect(createUsbipd(run).attach('2-3')).rejects.toThrow('busy?[2J');
+  });
+
+  it('detaches the assigned phone by its bus ID in the current state, and no other device', async () => {
+    const other = {
+      InstanceId: 'USB\\VID_04E8&PID_6860\\OTHER1',
+      Description: 'Other phone',
+      BusId: '2-4',
+      PersistedGuid: GUID_A,
+      ClientIPAddress: '172.26.144.2',
+    };
+    const host = fakeUsbipd([ATTACHED, other]);
+    expect(await createUsbipd(host.run).detach('0a1b2c3d4e5f')).toEqual({ detached: 1 });
+    expect(host.calls.filter((call) => call[0] === 'detach')).toEqual([
+      ['detach', '--busid', '2-3'],
+    ]);
+    expect(host.devices[1].ClientIPAddress).toBe('172.26.144.2');
+  });
+
+  it('has nothing to detach for a phone that is not attached or not plugged in', async () => {
+    const host = fakeUsbipd([{ ...PIXEL, PersistedGuid: GUID_A }]);
+    const usb = createUsbipd(host.run);
+    expect(await usb.detach('0A1B2C3D4E5F')).toEqual({ detached: 0 });
+    expect(await usb.detach('NOTTHERE')).toEqual({ detached: 0 });
+    expect(host.calls.some((call) => call[0] === 'detach')).toBe(false);
+  });
+
+  it('fails a detach only if the phone is still attached afterwards', async () => {
+    const host = fakeUsbipd([ATTACHED]);
+    host.detachExit = 1;
+    await expect(createUsbipd(host.run).detach('0A1B2C3D4E5F')).rejects.toThrow(/could not detach/);
+    // The phone was unplugged while usbipd was refusing.
+    const inner = host.run;
+    host.run = async (args) => {
+      const result = await inner(args);
+      if (args[0] === 'detach') host.devices = [];
+      return result;
+    };
+    expect(await createUsbipd(host.run).detach('0A1B2C3D4E5F')).toEqual({ detached: 0 });
+  });
+
+  it('tells a missing phone from an ambiguous one', async () => {
+    const twin = { ...PIXEL, InstanceId: 'USB\\VID_04E8&PID_6860\\0a1b2c3d4e5f', BusId: '2-4' };
+    await expect(createUsbipd(fakeUsbipd([]).run).locate('0A1B2C3D4E5F')).rejects.toBeInstanceOf(
+      UsbipdDeviceMissingError,
+    );
+    await expect(
+      createUsbipd(fakeUsbipd([PIXEL, twin]).run).locate('0A1B2C3D4E5F'),
+    ).rejects.toBeInstanceOf(UsbipdDeviceAmbiguousError);
   });
 });

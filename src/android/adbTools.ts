@@ -18,7 +18,15 @@ import {
 } from './platformTools';
 
 /** Susentorno's own part of the image: its recipe and the fixed relay programs. */
-const IMAGE_SOURCES = ['Dockerfile', 'serverRelay.mjs', 'emulatorRelay.mjs'];
+const IMAGE_SOURCES = [
+  'Dockerfile',
+  'serverRelay.mjs',
+  'emulatorRelay.mjs',
+  'usbSysfs.mjs',
+  'usbDevices.mjs',
+  'usbWatch.mjs',
+  'grantNode.mjs',
+];
 
 /** What the server needs from the Linux archive. */
 const SERVER_MEMBERS = ['platform-tools/adb', 'platform-tools/lib64/libc++.so'];

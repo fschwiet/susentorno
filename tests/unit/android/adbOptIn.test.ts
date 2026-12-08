@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { confirmAdbOptIn } from '../../../src/android/adbOptIn';
+import { createUsbipd } from '../../../src/android/usbipd';
+import { fakeUsbipd, installerRow, WSL } from './fakeUsbipd';
 import { androidAssignmentFile, saveAndroidAssignment } from '../../../src/android/assignment';
 import { PromptEndedError } from '../../../src/cliPrompt';
 import { envPaths } from '../../../src/envPaths';
@@ -95,11 +97,6 @@ describe('configuration that refuses the opt-in', () => {
     await expect(optIn('y')).rejects.toThrow('android-setup --clear --isolation-name test');
   });
 
-  it('a USB assignment, until hosting can attach one', async () => {
-    saveAndroidAssignment(envPaths(cwd), 'test', { kind: 'usb', serial: 'ABC123' });
-    await expect(optIn('y')).rejects.toThrow('USB phone ABC123 cannot be served yet');
-  });
-
   it('a missing firewall rule', async () => {
     rules = [];
     const refusal = expect(optIn('y')).rejects;
@@ -132,4 +129,95 @@ it('refuses when the firewall cannot be read', async () => {
     );
     await expect(attempt).rejects.toThrow(/could not be checked/);
   }
+});
+
+describe('a USB assignment', () => {
+  const PHONE = { kind: 'usb', serial: 'ABC123' } as const;
+  const setup = "'susentorno android-setup --isolation-name test'";
+  let host: ReturnType<typeof fakeUsbipd>;
+  let usbRows: Record<string, string>[];
+
+  beforeEach(() => {
+    saveAndroidAssignment(envPaths(cwd), 'test', PHONE);
+    host = fakeUsbipd([]);
+    usbRows = [{ ...installerRow, interfaceAlias: WSL.adapterAlias, localAddress: WSL.address }];
+  });
+
+  const optInUsb = (phoneOffline = true) =>
+    confirmAdbOptIn(
+      {
+        paths: envPaths(cwd),
+        isolationName: 'test',
+        network: { adapterAlias: 'vEthernet (susentorno-test-internal)', address: '192.168.67.1' },
+        homedir: 'C:\\Users\\me',
+        phoneOffline,
+      },
+      {
+        // The ADB rule query and the USB/IP rule query are told apart by their policy store.
+        exec: {
+          run: async (command) => ({
+            exitCode: 0,
+            stdout: JSON.stringify(command.includes('-PolicyStore ActiveStore') ? usbRows : rules),
+          }),
+        },
+        ask: undefined,
+        usb: createUsbipd((args) => host.run(args)),
+        interfaces: { [WSL.adapterAlias]: [{ family: 'IPv4', address: WSL.address }] } as never,
+      },
+    );
+
+  it('is served when usbipd-win is installed and its rule is limited to the WSL path', async () => {
+    const { assignment, transport } = await optInUsb();
+    expect(assignment.device).toEqual(PHONE);
+    expect(typeof transport.acquire).toBe('function');
+    // Reading is all it does: nothing is attached, bound or changed before hosting serves.
+    expect(
+      host.calls.filter((call) => ['attach', 'bind', 'detach', 'unbind'].includes(call[0])),
+    ).toEqual([]);
+  });
+
+  it('refuses when usbipd-win is missing, naming the fix', async () => {
+    host.missing = true;
+    await expect(optInUsb()).rejects.toThrow(/usbipd-win is not installed.*winget/s);
+  });
+
+  it.each([
+    ['too wide', () => (usbRows = [installerRow]), /admit TCP 3240 beyond the WSL network/],
+    ['missing', () => (usbRows = []), /no enabled inbound firewall rule/],
+  ])(
+    'refuses when the USB/IP firewall rule is %s, and says to rerun android-setup',
+    async (_name, arrange, detail) => {
+      arrange();
+      const refusal = expect(optInUsb()).rejects;
+      await refusal.toThrow(detail);
+      await expect(optInUsb()).rejects.toThrow(setup);
+    },
+  );
+
+  it('refuses when the WSL network cannot be found', async () => {
+    const attempt = confirmAdbOptIn(
+      {
+        paths: envPaths(cwd),
+        isolationName: 'test',
+        network: { adapterAlias: 'vEthernet (susentorno-test-internal)', address: '192.168.67.1' },
+        homedir: 'C:\\Users\\me',
+        phoneOffline: true,
+      },
+      {
+        exec: { run: async () => ({ exitCode: 0, stdout: JSON.stringify(rules) }) },
+        ask: undefined,
+        usb: createUsbipd((args) => host.run(args)),
+        interfaces: {},
+      },
+    );
+    await expect(attempt).rejects.toThrow(/WSL network adapter/);
+  });
+
+  it('asks nothing about USB for an emulator', async () => {
+    saveAndroidAssignment(envPaths(cwd), 'test', EMULATOR);
+    host.missing = true;
+    usbRows = [];
+    await expect(optInUsb()).resolves.toBeDefined();
+    expect(host.calls).toEqual([]);
+  });
 });

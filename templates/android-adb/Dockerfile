@@ -6,6 +6,6 @@ FROM gcr.io/distroless/nodejs24-debian13:nonroot@sha256:205ca5a5517c7c6177471aa2
 # The mode also applies to the directories COPY creates, so it needs the execute bit.
 COPY --chmod=0555 platform-tools/adb /opt/adb/adb
 COPY --chmod=0555 platform-tools/lib64/libc++.so /opt/adb/lib64/libc++.so
-COPY --chmod=0555 serverRelay.mjs emulatorRelay.mjs /opt/susentorno/
+COPY --chmod=0555 serverRelay.mjs emulatorRelay.mjs usbSysfs.mjs usbDevices.mjs usbWatch.mjs grantNode.mjs /opt/susentorno/
 USER 65532:65532
 ENTRYPOINT ["/opt/adb/adb", "-L", "localfilesystem:/run/adb/server.sock", "server", "nodaemon"]

@@ -17,8 +17,12 @@ export type OpenContainerProgram = (program: readonly string[]) => Duplex;
 export interface AcquiredDevice {
   /** Absent when the device needs no node, as an emulator does. */
   grant?: DeviceNodeGrant;
-  /** Called once, when the container's ADB server is answering. */
-  connect(openProgram: OpenContainerProgram): void;
+  /**
+   * Called once, when the container's ADB server is answering. Guests are served only
+   * after it returns. A device that cannot be shown to be the assigned one, or whose node
+   * the container cannot open, rejects it, and the container is then discarded.
+   */
+  connect(openProgram: OpenContainerProgram): void | Promise<void>;
   /** Resolves with the reason when the device goes away. Never rejects. */
   lost: Promise<string>;
   /** Lets go of the device. Safe to call at any time, and more than once. */

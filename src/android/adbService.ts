@@ -4,6 +4,8 @@ import { removeLeftoverAdbContainers } from './adbContainers';
 import type { AdbDeviceState } from './adbDeviceTracker';
 import { startAdbServer, type AdbServer, type AdbServerOptions } from './adbServer';
 import { startAdbSshListener } from './adbSshListener';
+import { realDockerCli } from './dockerCli';
+import { detachPhoneOnThisHost } from './usbTransport';
 import { describeAssignedDevice, type AndroidAssignment } from './assignment';
 import { realClock, type Clock } from './clock';
 import {
@@ -97,7 +99,8 @@ export async function startAdbService(
   {
     transport,
     startServer = startAdbServer,
-    removeLeftovers = () => removeLeftoverAdbContainers(paths, isolationName),
+    removeLeftovers = () =>
+      removeLeftoverAdbContainers(paths, isolationName, realDockerCli, detachPhoneOnThisHost),
     clock = realClock,
   }: AdbServiceDeps,
 ): Promise<AdbService> {

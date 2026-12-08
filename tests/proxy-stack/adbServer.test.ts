@@ -11,8 +11,9 @@ import { startAdbServer, type AdbServer } from '../../src/android/adbServer';
 import { prepareAdbTools, type AdbTools } from '../../src/android/adbTools';
 import { saveAndroidAssignment, type AndroidAssignment } from '../../src/android/assignment';
 import { openContainerStream } from '../../src/android/containerStream';
-import { DeviceUnavailableError } from '../../src/android/deviceTransport';
+import { DeviceUnavailableError, DeviceUnverifiedError } from '../../src/android/deviceTransport';
 import { createEmulatorTransport } from '../../src/android/emulatorTransport';
+import { createUsbLinuxSide } from '../../src/android/usbLinux';
 import { envPaths, type EnvPaths } from '../../src/envPaths';
 import { envParent } from '../testEnvRoot';
 import { startStubAdbDevice, type StubAdbDevice } from './stubAdbDevice';
@@ -355,5 +356,45 @@ describe('the end of an ADB server', () => {
     const before = await ownContainers();
     await expect(start(device)).rejects.toThrow(DeviceUnavailableError);
     expect(await ownContainers()).toEqual(before);
+  });
+});
+
+describe('serving a phone that must be checked', () => {
+  it('discards the container, and lets go of the device, when it is not the assigned one', async () => {
+    let released = 0;
+    const before = await ownContainers();
+    const transport = {
+      acquire: async () => ({
+        lost: new Promise<string>(() => {}),
+        connect() {
+          throw new DeviceUnverifiedError('the assigned phone is now at another node');
+        },
+        async release() {
+          released++;
+        },
+      }),
+    };
+    await expect(
+      startAdbServer({ paths, isolationName: 'test', assignment, transport }),
+    ).rejects.toThrow(DeviceUnverifiedError);
+    expect(released).toBe(1);
+    expect(await ownContainers()).toEqual(before);
+  });
+
+  it('runs the USB watcher in the real container, which finds no such phone', async () => {
+    const { stdout } = await inContainer(
+      NODE,
+      '/opt/susentorno/usbWatch.mjs',
+      'NOSUCHPHONE',
+      '/dev/bus/usb/001/002',
+    );
+    expect(stdout.trim()).toBe('unverified the assigned serial is no longer attached');
+  });
+
+  it('lists the USB devices of the Linux side from a container that is given none', async () => {
+    // Docker Desktop's kernel has none until something is attached, and then lists them.
+    const devices = await createUsbLinuxSide().listDevices();
+    const node = /^\/dev\/bus\/usb\/\d{3}\/\d{3}$/;
+    expect(devices.every((device) => node.test(device.node))).toBe(true);
   });
 });

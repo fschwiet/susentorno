@@ -1,0 +1,263 @@
+import type { Duplex } from 'node:stream';
+import { realClock, type Clock } from './clock';
+import {
+  DeviceUnavailableError,
+  DeviceUnverifiedError,
+  type AcquiredDevice,
+  type DeviceTransport,
+  type OpenContainerProgram,
+} from './deviceTransport';
+import { ADB_DEVICE_GROUP_ID, type UsbLinuxSide } from './usbLinux';
+import {
+  printable,
+  requireSerial,
+  UsbipdDeviceAmbiguousError,
+  UsbipdDeviceMissingError,
+  UsbipdMissingError,
+  createUsbipd,
+  realUsbipdRun,
+  type Usbipd,
+} from './usbipd';
+
+const WATCHER = ['/nodejs/bin/node', '/opt/susentorno/usbWatch.mjs'];
+
+/** How long the kernel gets to show a device after `usbipd attach` returns. */
+const APPEAR_ATTEMPTS = 20;
+const APPEAR_INTERVAL_MS = 500;
+/** How long the watcher in the container gets to answer. */
+const WATCHER_ANSWER_MS = 15_000;
+
+export interface UsbTransportOptions {
+  /** The assigned phone's USB serial. */
+  serial: string;
+  isolationName: string | undefined;
+  /** The only way this module reaches usbipd-win. */
+  usb: Usbipd;
+  linux: UsbLinuxSide;
+  clock?: Clock;
+}
+
+/**
+ * The assigned phone, reached over usbipd-win and WSL 2. Each acquisition runs the whole
+ * sequence and keeps nothing from the last one: it finds the one Windows device with the
+ * assigned serial, attaches it, reads the serials on the Linux side, resolves the node
+ * that serial has now, has the helper container give that one node to the dedicated
+ * group, and checks the node still belongs to the serial before anything may use it.
+ * A bus ID or a node is a locator for this attachment only, because device numbers are
+ * reused. Any mismatch or ambiguity detaches the phone and grants nothing.
+ */
+export function createUsbTransport({
+  serial,
+  isolationName,
+  usb,
+  linux,
+  clock = realClock,
+}: UsbTransportOptions): DeviceTransport {
+  requireSerial(serial);
+  const flag = isolationName === undefined ? '' : ` --isolation-name ${isolationName}`;
+  const sleep = (ms: number) => new Promise<void>((resolve) => void clock.after(ms, resolve));
+
+  /** Finds the one Windows device with the serial. Absent and ambiguous are told apart. */
+  async function locate(): Promise<{ busId: string; attached: boolean }> {
+    try {
+      const device = await usb.locate(serial);
+      if (device.persistedGuid === null) {
+        throw new DeviceUnavailableError(
+          `the phone is connected but not shared over USB/IP. Enabling USB debugging or changing the ` +
+            `USB mode can do that. Rerun 'susentorno android-setup${flag}' to share it again`,
+        );
+      }
+      return { busId: device.busId!, attached: device.attached };
+    } catch (error) {
+      if (error instanceof UsbipdDeviceMissingError) {
+        throw new DeviceUnavailableError(error.message, { cause: error });
+      }
+      if (error instanceof UsbipdDeviceAmbiguousError) {
+        throw new DeviceUnverifiedError(error.message, { cause: error });
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * The node of the one device on the Linux side with the serial. Just after attaching, it
+   * waits for the device to appear; later, one that is not there has been unplugged.
+   */
+  async function resolveNode(waitToAppear: boolean): Promise<string> {
+    for (let attempt = 1; ; attempt++) {
+      const found = (await linux.listDevices()).filter((device) =>
+        sameSerial(device.serial, serial),
+      );
+      if (found.length > 1) {
+        throw new DeviceUnverifiedError(
+          `${found.length} devices on the Linux side have the assigned serial, so none can be shown to be the phone`,
+        );
+      }
+      if (found.length === 1) return found[0].node;
+      if (!waitToAppear) {
+        throw new DeviceUnverifiedError(
+          'the phone was unplugged or replugged while its node was being prepared, and the device ' +
+            'there now cannot be shown to be the assigned phone',
+        );
+      }
+      if (attempt >= APPEAR_ATTEMPTS) {
+        throw new DeviceUnverifiedError(
+          'the phone was attached, but no device with the assigned serial appeared on the Linux side. ' +
+            'The device Windows attached may not be the assigned phone',
+        );
+      }
+      await sleep(APPEAR_INTERVAL_MS);
+    }
+  }
+
+  return {
+    async acquire(): Promise<AcquiredDevice> {
+      const located = await locate();
+      // Attached by an earlier run or a person: start afresh, so the sequence below is
+      // the whole of what makes it servable.
+      if (located.attached) await usb.detach(serial);
+      let attached = false;
+      try {
+        try {
+          await usb.attach(located.busId);
+          attached = true;
+        } catch (error) {
+          // Unplugged meanwhile is absence. Anything else is a fault.
+          if (await isStillConnected(usb, serial)) throw error;
+          throw new DeviceUnavailableError(`the phone was unplugged while it was being attached`, {
+            cause: error,
+          });
+        }
+        const node = await resolveNode(true);
+        await linux.grantNode(node);
+        // Device numbers are reused: it could have been replugged while the helper ran.
+        const after = await resolveNode(false);
+        if (after !== node) {
+          throw new DeviceUnverifiedError(
+            `the phone moved from ${node} to ${after} while its node was being prepared`,
+          );
+        }
+        return hold(node);
+      } catch (error) {
+        throw await detachAfter(error, attached);
+      }
+    },
+  };
+
+  /** What goes wrong in detaching, together with what went wrong before it. */
+  async function detachAfter(error: unknown, attached: boolean): Promise<Error> {
+    const original = error instanceof Error ? error : new Error(String(error));
+    if (!attached) return original;
+    try {
+      await usb.detach(serial);
+      return original;
+    } catch (detachError) {
+      return new Error(`${original.message}; then ${(detachError as Error).message}`, {
+        cause: detachError,
+      });
+    }
+  }
+
+  function hold(node: string): AcquiredDevice {
+    let reportLost: (reason: string) => void = () => {};
+    const lost = new Promise<string>((resolve) => (reportLost = resolve));
+    let released: Promise<void> | undefined;
+    let watcher: Duplex | undefined;
+    return {
+      grant: { node, groupId: ADB_DEVICE_GROUP_ID },
+      lost,
+      connect: (openProgram) => watch(openProgram),
+      release() {
+        // Tried again after a failure, but not repeated once it worked.
+        released ??= detachAssignedPhone(usb, serial).catch((error: unknown) => {
+          released = undefined;
+          throw error;
+        });
+        watcher?.destroy();
+        return released;
+      },
+    };
+
+    /** Resolves when the watcher in the container has seen the node open and be the serial's. */
+    function watch(openProgram: OpenContainerProgram): Promise<void> {
+      return new Promise<void>((resolve, reject) => {
+        const stream = openProgram([...WATCHER, serial, node]);
+        watcher = stream;
+        let answered = false;
+        let buffer = '';
+        const cancelTimer = clock.after(WATCHER_ANSWER_MS, () => {
+          stream.destroy();
+          reject(new Error('the USB watcher in the ADB container did not answer'));
+        });
+        const answer = (line: string): void => {
+          const [word, ...rest] = line.split(' ');
+          const reason = printable(rest.join(' '), 200);
+          if (word === 'ok') {
+            answered = true;
+            cancelTimer();
+            resolve();
+          } else if (word === 'unverified' || word === 'inaccessible') {
+            cancelTimer();
+            answered = true;
+            reject(
+              word === 'unverified'
+                ? new DeviceUnverifiedError(reason)
+                : new Error(`the ADB container cannot open the phone's node: ${reason}`),
+            );
+          } else if (word === 'lost') {
+            reportLost(reason);
+          }
+        };
+        stream.setEncoding('utf8');
+        stream.on('data', (text: string) => {
+          buffer += text;
+          for (let newline = buffer.indexOf('\n'); newline >= 0; newline = buffer.indexOf('\n')) {
+            answer(buffer.slice(0, newline).trim());
+            buffer = buffer.slice(newline + 1);
+          }
+        });
+        const ended = (detail: string): void => {
+          cancelTimer();
+          if (answered) {
+            reportLost(`the watcher on the phone's node stopped: ${detail}`);
+          } else {
+            answered = true;
+            reject(new Error(`the USB watcher ended before it answered: ${detail}`));
+          }
+        };
+        stream.on('error', (error) => ended(printable(error.message, 200)));
+        stream.on('close', () => ended('its connection closed'));
+      });
+    }
+  }
+}
+
+/** True unless the phone is plainly not connected any more. Errors count as connected. */
+async function isStillConnected(usb: Usbipd, serial: string): Promise<boolean> {
+  try {
+    await usb.locate(serial);
+    return true;
+  } catch (error) {
+    return !(error instanceof UsbipdDeviceMissingError);
+  }
+}
+
+/**
+ * Detaches the assigned phone, and only it. Nothing to do when usbipd-win is not
+ * installed, since then nothing could have attached it.
+ */
+export async function detachAssignedPhone(usb: Usbipd, serial: string): Promise<void> {
+  try {
+    await usb.detach(serial);
+  } catch (error) {
+    if (!(error instanceof UsbipdMissingError)) throw error;
+  }
+}
+
+/** Detaches the assigned phone with this host's usbipd-win. */
+export const detachPhoneOnThisHost = (serial: string): Promise<void> =>
+  detachAssignedPhone(createUsbipd(realUsbipdRun), serial);
+
+function sameSerial(a: string | null, b: string): boolean {
+  return a !== null && a.toLowerCase() === b.toLowerCase();
+}

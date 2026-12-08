@@ -1,3 +1,4 @@
+import { networkInterfaces } from 'node:os';
 import { PromptEndedError } from '../cliPrompt';
 import type { EnvPaths } from '../envPaths';
 import type { PowerShellExec } from '../guestSetup/powerShellExec';
@@ -13,6 +14,16 @@ import {
 } from './assignment';
 import type { DeviceTransport } from './deviceTransport';
 import { createEmulatorTransport } from './emulatorTransport';
+import { createUsbLinuxSide } from './usbLinux';
+import { createUsbTransport } from './usbTransport';
+import {
+  checkUsbipExposure,
+  createUsbipd,
+  findWslNetwork,
+  realUsbipdRun,
+  UsbipdError,
+  type Usbipd,
+} from './usbipd';
 
 /** Why hosting will not start with ADB; the command prints the message as it is. */
 export class AdbOptInError extends Error {}
@@ -31,6 +42,10 @@ export interface AdbOptInDeps {
   exec: PowerShellExec;
   /** Absent when there is no terminal to ask at. */
   ask: ((question: string) => Promise<string>) | undefined;
+  /** The only way a USB assignment reaches usbipd-win. Defaults to this host's. */
+  usb?: Usbipd;
+  /** Where the WSL network is found. Defaults to this host's. */
+  interfaces?: Parameters<typeof findWslNetwork>[0];
 }
 
 export interface AdbOptIn {
@@ -45,7 +60,7 @@ export interface AdbOptIn {
  */
 export async function confirmAdbOptIn(
   { paths, isolationName, network, homedir, phoneOffline }: AdbOptInOptions,
-  { exec, ask }: AdbOptInDeps,
+  { exec, ask, usb = createUsbipd(realUsbipdRun), interfaces }: AdbOptInDeps,
 ): Promise<AdbOptIn> {
   const flag = isolationName === undefined ? '' : ` --isolation-name ${isolationName}`;
   const setup = `'susentorno android-setup${flag}'`;
@@ -56,8 +71,13 @@ export async function confirmAdbOptIn(
       `--android needs an assigned device, and none is saved for this host network. Run ${setup} first.`,
     );
   }
-  const transport = createTransport(assignment.device);
   const device = describeAssignedDevice(assignment.device);
+  const transport = await createTransport(
+    assignment.device,
+    isolationName,
+    { exec, usb, interfaces },
+    setup,
+  );
   if (!phoneOffline && !ask) {
     throw new AdbOptInError(
       `--android needs confirmation that the ${device} is offline, and there is no terminal to ask at. ` +
@@ -104,11 +124,44 @@ function readAssignment(
   }
 }
 
-function createTransport(device: AssignedDevice): DeviceTransport {
+/**
+ * A USB assignment is served only while usbipd-win is installed and its firewall rule
+ * reaches nothing but the WSL path, since an upgrade may have restored the broad one.
+ * An emulator skips both. Nothing is attached or changed here.
+ */
+async function createTransport(
+  device: AssignedDevice,
+  isolationName: string | undefined,
+  {
+    exec,
+    usb,
+    interfaces,
+  }: { exec: PowerShellExec; usb: Usbipd; interfaces: AdbOptInDeps['interfaces'] },
+  setup: string,
+): Promise<DeviceTransport> {
   if (device.kind === 'emulator') return createEmulatorTransport(device);
-  throw new AdbOptInError(
-    `the ${describeAssignedDevice(device)} cannot be served yet. Start without --android.`,
-  );
+  try {
+    await usb.requireInstalled();
+    const exposure = await checkUsbipExposure(
+      exec,
+      findWslNetwork(interfaces ?? networkInterfaces()),
+    );
+    if (exposure.state !== 'narrow') {
+      throw new AdbOptInError(
+        `USB/IP is not confirmed to be limited to the WSL network (${exposure.detail}). ` +
+          `Rerun ${setup} to narrow it, or remove the wider rules in Windows Firewall.`,
+      );
+    }
+  } catch (error) {
+    if (error instanceof UsbipdError) throw new AdbOptInError(error.message);
+    throw error;
+  }
+  return createUsbTransport({
+    serial: device.serial,
+    isolationName,
+    usb,
+    linux: createUsbLinuxSide(),
+  });
 }
 
 async function confirmOffline(

@@ -104,7 +104,7 @@ export async function startAdbServer(
     const exited = waitForExit(docker, name);
     await waitUntilAnswering(() => open(SERVER_RELAY), exited);
     const silent = trackAdbDevice(open(SERVER_RELAY), onDeviceState);
-    device.connect(open);
+    await device.connect(open);
     return {
       containerId: run.stdout.trim(),
       openConnection: () => open(SERVER_RELAY),

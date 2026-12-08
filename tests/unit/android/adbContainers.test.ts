@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   adbContainerLabels,
+  findAdbContainers,
   removeLeftoverAdbContainers,
 } from '../../../src/android/adbContainers';
 import type { DockerResult } from '../../../src/android/dockerCli';
@@ -19,6 +20,8 @@ function fakeDocker(containers: Record<string, Record<string, string>>) {
   const left = new Map(Object.entries(containers));
   const fake = {
     left: () => [...left.keys()],
+    /** The device nodes each container was granted. */
+    devices: {} as Record<string, string[]>,
     /** Replaces the answer to one subcommand. */
     answers: {} as Record<string, (args: string[]) => DockerResult>,
     async docker(args: string[]): Promise<DockerResult> {
@@ -31,7 +34,11 @@ function fakeDocker(containers: Record<string, Record<string, string>>) {
       if (args[0] === 'inspect') {
         const found = args.slice(1).filter((id) => left.has(id));
         const stdout = JSON.stringify(
-          found.map((id) => ({ Id: id, Config: { Labels: left.get(id) } })),
+          found.map((id) => ({
+            Id: id,
+            Config: { Labels: left.get(id) },
+            HostConfig: { Devices: (fake.devices[id] ?? []).map((node) => ({ PathOnHost: node })) },
+          })),
         );
         return found.length === args.length - 1
           ? ok(stdout)
@@ -100,5 +107,67 @@ describe('removing leftover ADB containers', () => {
     await expect(removeLeftoverAdbContainers(HERE, 'test', fake.docker)).rejects.toThrow(
       /ADB container.*the daemon is not running/,
     );
+  });
+});
+
+describe('detaching the phone of a leftover container', () => {
+  it('detaches the phone named by the label, after the container is gone', async () => {
+    const order: string[] = [];
+    const fake = fakeDocker({ phone: adbContainerLabels(HERE, 'test', PHONE) });
+    const docker = async (args: string[]) => {
+      if (args[0] === 'rm') order.push('remove');
+      return fake.docker(args);
+    };
+    await removeLeftoverAdbContainers(HERE, 'test', docker, async (serial) => {
+      order.push(`detach ${serial}`);
+    });
+    expect(order).toEqual(['remove', 'detach SERIAL1']);
+  });
+
+  it("detaches nothing for an emulator, or for a container that is not this one's", async () => {
+    const { docker } = fakeDocker({
+      emulator: adbContainerLabels(HERE, 'test', EMULATOR),
+      elsewhere: adbContainerLabels(ELSEWHERE, 'test', PHONE),
+    });
+    const detached: string[] = [];
+    await removeLeftoverAdbContainers(HERE, 'test', docker, async (serial) => {
+      detached.push(serial);
+    });
+    expect(detached).toEqual([]);
+  });
+
+  it('does not take a serial from a label that does not hold one', async () => {
+    const labels = adbContainerLabels(HERE, 'test', PHONE);
+    labels['susentorno.adb-device'] = 'usb:A B&calc';
+    const { docker } = fakeDocker({ odd: labels });
+    const detached: string[] = [];
+    await removeLeftoverAdbContainers(HERE, 'test', docker, async (serial) => {
+      detached.push(serial);
+    });
+    expect(detached).toEqual([]);
+  });
+
+  it('fails when the phone cannot be detached, since the next run would not know', async () => {
+    const { docker } = fakeDocker({ phone: adbContainerLabels(HERE, 'test', PHONE) });
+    await expect(
+      removeLeftoverAdbContainers(HERE, 'test', docker, async () => {
+        throw new Error('could not detach the phone');
+      }),
+    ).rejects.toThrow('could not detach the phone');
+  });
+});
+
+describe('finding the ADB containers of an environment', () => {
+  it('reports each one with its device label and the nodes it was granted', async () => {
+    const fake = fakeDocker({ phone: adbContainerLabels(HERE, 'test', PHONE) });
+    fake.devices.phone = ['/dev/bus/usb/001/004'];
+    expect(await findAdbContainers(HERE, 'test', fake.docker)).toEqual([
+      { id: 'phone', device: 'usb:SERIAL1', grantedNodes: ['/dev/bus/usb/001/004'] },
+    ]);
+  });
+
+  it('reports none granted for a container with no device', async () => {
+    const { docker } = fakeDocker({ emulator: adbContainerLabels(HERE, 'test', EMULATOR) });
+    expect((await findAdbContainers(HERE, 'test', docker))[0].grantedNodes).toEqual([]);
   });
 });

@@ -2,6 +2,7 @@ import { dirname, resolve } from 'node:path';
 import type { EnvPaths } from '../envPaths';
 import type { AssignedDevice } from './assignment';
 import { realDockerCli, type DockerCli } from './dockerCli';
+import { isUsbSerial } from './usbipd';
 
 /** The directory that owns the environment, as on the proxy's containers. */
 const ENVIRONMENT_LABEL = 'susentorno.environment';
@@ -28,6 +29,8 @@ export interface FoundAdbContainer {
   id: string;
   /** As labelled: `usb:<serial>` or `emulator:<host>:<port>`. */
   device: string;
+  /** The device nodes the container was granted: one for a USB phone, none for an emulator. */
+  grantedNodes: string[];
 }
 
 /** The ADB containers of this environment and isolation name, running or not, and no others. */
@@ -52,33 +55,39 @@ export async function findAdbContainers(
   const containers = JSON.parse(inspected.stdout) as {
     Id: string;
     Config: { Labels: Record<string, string> | null };
+    HostConfig?: { Devices?: { PathOnHost: string }[] | null };
   }[];
 
   const environment = normalizePath(dirname(paths.root));
   const isolation = isolationLabel(isolationName).toLowerCase();
-  return containers.flatMap(({ Id, Config }) => {
+  return containers.flatMap(({ Id, Config, HostConfig }) => {
     const labels = Config.Labels ?? {};
     const own =
       labels[ENVIRONMENT_LABEL] !== undefined &&
       normalizePath(labels[ENVIRONMENT_LABEL]) === environment &&
       // Windows ignores the case of everything an isolation name selects.
       labels[ISOLATION_LABEL]?.toLowerCase() === isolation;
-    return own ? [{ id: Id, device: labels[ADB_DEVICE_LABEL] }] : [];
+    const grantedNodes = (HostConfig?.Devices ?? []).map((device) => device.PathOnHost);
+    return own ? [{ id: Id, device: labels[ADB_DEVICE_LABEL], grantedNodes }] : [];
   });
 }
 
 /**
- * Removes what a killed run left behind. For a process that is about to host this
- * environment and isolation name itself, so nothing it finds can be in use. Throws
- * if any of it may still be there.
+ * Removes what a killed run left behind, and detaches the phone a container was serving,
+ * once the container is gone. For a process that is about to host this environment and
+ * isolation name itself, so nothing it finds can be in use. Throws if any of it may still
+ * be there. `detachPhone` is given only a serial that is safe to carry.
  */
 export async function removeLeftoverAdbContainers(
   paths: EnvPaths,
   isolationName: string | undefined,
   docker: DockerCli = realDockerCli,
+  detachPhone: (serial: string) => Promise<void> = async () => {},
 ): Promise<void> {
-  for (const { id } of await findAdbContainers(paths, isolationName, docker)) {
+  for (const { id, device } of await findAdbContainers(paths, isolationName, docker)) {
     await removeAdbContainer(docker, id);
+    const serial = device?.startsWith('usb:') ? device.slice('usb:'.length) : undefined;
+    if (serial !== undefined && isUsbSerial(serial)) await detachPhone(serial);
   }
 }
 

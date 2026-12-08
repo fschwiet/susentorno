@@ -53,6 +53,8 @@ export interface FakeUsbipd {
   guids: number;
   bindExit: number;
   unbindExit: number;
+  attachExit: number;
+  detachExit: number;
   bindStderr: string;
   stateOutput: string | undefined;
   run: UsbipdRun;
@@ -66,6 +68,8 @@ export function fakeUsbipd(initial: FakeDevice[]): FakeUsbipd {
     guids: 0,
     bindExit: 0,
     unbindExit: 0,
+    attachExit: 0,
+    detachExit: 0,
     bindStderr: '',
     stateOutput: undefined,
     run: async (args) => {
@@ -91,6 +95,25 @@ export function fakeUsbipd(initial: FakeDevice[]): FakeUsbipd {
         host.devices = host.devices
           .map((d) => (d.PersistedGuid === value ? { ...d, PersistedGuid: null } : d))
           .filter((d) => d.BusId !== null || d.PersistedGuid !== null);
+        return { exitCode: 0, stdout: '', stderr: '' };
+      }
+      // FROM SOURCE (CommandHandlersCli.cs): `attach --wsl --busid <id>` and `detach --busid <id>`.
+      if (verb === 'attach' && args.join(' ') === `attach --wsl --busid ${args[3]}`) {
+        if (host.attachExit !== 0) {
+          return { exitCode: host.attachExit, stdout: '', stderr: 'usbipd: error: attach failed' };
+        }
+        host.devices = host.devices.map((d) =>
+          d.BusId === args[3] ? { ...d, ClientIPAddress: '172.26.144.2' } : d,
+        );
+        return { exitCode: 0, stdout: '', stderr: '' };
+      }
+      if (verb === 'detach' && args.join(' ') === `detach --busid ${args[2]}`) {
+        if (host.detachExit !== 0) {
+          return { exitCode: host.detachExit, stdout: '', stderr: 'usbipd: error: detach failed' };
+        }
+        host.devices = host.devices.map((d) =>
+          d.BusId === args[2] ? { ...d, ClientIPAddress: null } : d,
+        );
         return { exitCode: 0, stdout: '', stderr: '' };
       }
       throw new Error(`unexpected usbipd call: ${args.join(' ')}`);
