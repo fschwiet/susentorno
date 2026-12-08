@@ -111,8 +111,10 @@ function startHeartbeat(
 async function stopAndConfirmOff(deps: VmReconcileDeps, tick: () => void): Promise<void> {
   const now = deps.now ?? Date.now;
   const sleep = deps.sleep ?? defaultSleep;
-  const stopTimeoutMs = deps.stopTimeoutMs ?? 60_000;
-  const offConfirmTimeoutMs = deps.offConfirmTimeoutMs ?? 30_000;
+  // systemd gives one service up to 90 seconds or more to stop, so a healthy
+  // Linux guest can take well over that to power off.
+  const stopTimeoutMs = deps.stopTimeoutMs ?? 3 * 60_000;
+  const offConfirmTimeoutMs = deps.offConfirmTimeoutMs ?? 60_000;
   const offPollIntervalMs = deps.offPollIntervalMs ?? 2_000;
 
   await deps.exec.run(buildStopVmCommand(deps.vmName), { timeoutMs: stopTimeoutMs });

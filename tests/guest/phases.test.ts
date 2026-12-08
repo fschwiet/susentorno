@@ -241,7 +241,7 @@ describe('transition to the isolated phase', () => {
   it('allows an allow-listed :80 host', async () => {
     const { stdout } = await guestCapture(
       target,
-      "curl -s -o /dev/null -w '%{http_code}' --max-time 20 http://archive.ubuntu.com/",
+      "curl -s -o /dev/null -w '%{http_code}' --max-time 20 http://archive.ubuntu.com/ubuntu/dists/noble/InRelease",
     );
     expect(Number(stdout.trim())).toBeLessThan(400);
   });

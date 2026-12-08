@@ -1,0 +1,19 @@
+# 23: Accept the feature on the physical host
+
+**What to build:** Recorded evidence that an isolated Windows guest can use the assigned USB phone, and only that phone, on the supported Windows host. This is the last step before the feature is called supported.
+
+**Blocked by:** 16 (Test ADB isolation and lifecycle from a disposable guest), 21 (Write the operator guide), 22 (Check the USB assumptions on the physical host), and any rework tickets that 22 creates
+
+**Status:** ready-for-human
+
+Follow the operator guide as written, and note anywhere it was wrong or unclear. Record host and guest evidence separately under `## Comments`. Both are required.
+
+- [ ] The phone model, Android version, and actual approval steps are recorded.
+- [ ] Host: `android-check` reports `PASS`.
+- [ ] Guest: discovery shows exactly the assigned phone, and a shell `echo` answers.
+- [ ] The guest probe still works after the phone has been locked and idle for 10 minutes with its usual settings.
+- [ ] After unplugging, access is lost. After replugging the same phone, it returns in the same run. Any action needed is recorded.
+- [ ] The same is true after a USB reset, tested separately.
+- [ ] Stopping hosting returns the phone to Windows, and a default restart exposes no ADB listener.
+- [ ] Optional: with a second phone plugged in, the guest still sees only the assigned one. Record it as skipped if not done.
+- [ ] The operator guide's "not verified on a physical host" notice is removed.

@@ -1,0 +1,405 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import {
+  checkUsbipExposure,
+  createUsbipd,
+  findHostAdbProcesses,
+  findWslNetwork,
+  narrowUsbipFirewall,
+  isUsbSerial,
+  printable,
+  UsbipdError,
+  type UsbipdRun,
+} from '../../../src/android/usbipd';
+import { fakeFirewall, fakeUsbipd, GUID_A, installerRow, PIXEL, WSL } from './fakeUsbipd';
+
+/*
+ * Fixture provenance: see fakeUsbipd.ts for the CAPTURED and FROM SOURCE labels. Used here:
+ *  - CAPTURED: read from tests/fixtures/usbipd-win, which a real usbipd-win 5.3.0 produced.
+ *  - FROM SOURCE: written by hand from dorssel/usbipd-win at tag v5.3.0. State shape from
+ *    Usbipd.Automation/Device.cs and Usbipd/CommandHandlersCli.cs (State), messages from
+ *    CommandHandlersCli.cs and ConsoleTools.cs, exit codes from Usbipd/ExitCode.cs.
+ *    No real phone was attached to produce any of them.
+ */
+const capturedOutputs = JSON.parse(
+  readFileSync(
+    new URL('../../fixtures/usbipd-win/captured-v5.3.0-cli-outputs.json', import.meta.url),
+    'utf8',
+  ),
+) as { commands: Record<string, { exit: number; output: string }> };
+
+describe('usbipd adapter: finding the phone', () => {
+  it('reads the CAPTURED empty state of a real usbipd-win as no devices', async () => {
+    const real = capturedOutputs.commands['state'];
+    expect(real.exit).toBe(0);
+    const host = fakeUsbipd([]);
+    host.stateOutput = real.output;
+    expect(await createUsbipd(host.run).listCandidates()).toEqual({ candidates: [], unusable: [] });
+  });
+
+  it('lists a connected device by the serial in its instance ID', async () => {
+    const host = fakeUsbipd([PIXEL]);
+    const { candidates } = await createUsbipd(host.run).listCandidates();
+    expect(candidates).toEqual([
+      expect.objectContaining({
+        serial: '0A1B2C3D4E5F',
+        vidPid: '18D1:4EE7',
+        description: 'Pixel 6',
+        busId: '2-3',
+        bound: false,
+      }),
+    ]);
+  });
+
+  it('does not offer a device whose Windows instance ID is not a real serial', async () => {
+    // Windows invents the last segment, with ampersands, when the device has no serial
+    // (Microsoft's "USB Device Registry Entries" shows USB\VID_045E&PID_07A5\5&109d12e&0&1).
+    const host = fakeUsbipd([
+      {
+        InstanceId: 'USB\\VID_045E&PID_07A5\\5&109d12e&0&1',
+        Description: 'No serial',
+        BusId: '1-4',
+      },
+      { InstanceId: 'USB\\VID_18D1&PID_4EE7\\ABC\\DEF', Description: 'Slash', BusId: '1-5' },
+      { InstanceId: 'USB\\VID_18D1&PID_4EE7\\A B', Description: 'Space', BusId: '1-6' },
+    ]);
+    const { candidates, unusable } = await createUsbipd(host.run).listCandidates();
+    expect(candidates).toEqual([]);
+    expect(unusable.map((u) => u.busId)).toEqual(['1-4', '1-5', '1-6']);
+  });
+
+  it('keeps an ambiguous serial out of the choices', async () => {
+    const host = fakeUsbipd([
+      PIXEL,
+      { ...PIXEL, InstanceId: 'USB\\VID_04E8&PID_6860\\0a1b2c3d4e5f', BusId: '2-4' },
+    ]);
+    const { candidates, unusable } = await createUsbipd(host.run).listCandidates();
+    expect(candidates).toEqual([]);
+    expect(unusable).toHaveLength(2);
+    await expect(createUsbipd(host.run).locate('0A1B2C3D4E5F')).rejects.toThrow(
+      /2 connected devices.*2-3.*2-4/,
+    );
+  });
+
+  it('refuses a serial that is not connected, and one with unsafe characters before asking usbipd', async () => {
+    const host = fakeUsbipd([PIXEL]);
+    const usb = createUsbipd(host.run);
+    await expect(usb.locate('NOPE123')).rejects.toThrow(
+      /no connected USB device has the serial NOPE123/,
+    );
+    host.calls.length = 0;
+    await expect(usb.locate('a"; calc #')).rejects.toThrow(UsbipdError);
+    expect(host.calls).toEqual([]);
+  });
+
+  it('strips control characters from everything it shows', async () => {
+    const host = fakeUsbipd([{ ...PIXEL, Description: 'Evil\u001b[31m\r\nINJECT\u0007' }]);
+    const { candidates } = await createUsbipd(host.run).listCandidates();
+    expect(candidates[0].description).not.toMatch(/\p{Cc}/u);
+    expect(printable('a\u0000b\u202ec')).not.toMatch(/[\p{Cc}\p{Cf}]/u);
+  });
+
+  it('validates serials', () => {
+    expect(isUsbSerial('0A1B2C3D4E5F')).toBe(true);
+    expect(isUsbSerial('R58M.1-b_c')).toBe(true);
+    for (const bad of ['', 'a b', 'a&b', 'a;b', '$(x)', "a'b", 'a\nb', 'x'.repeat(65)]) {
+      expect(isUsbSerial(bad), JSON.stringify(bad)).toBe(false);
+    }
+  });
+
+  it('reports malformed or failing state output', async () => {
+    const host = fakeUsbipd([]);
+    host.stateOutput = '{"Devices": [{"InstanceId": 7}]}';
+    await expect(createUsbipd(host.run).listCandidates()).rejects.toThrow(/unexpected output/);
+    host.stateOutput = 'not json';
+    await expect(createUsbipd(host.run).listCandidates()).rejects.toThrow(/unexpected output/);
+  });
+
+  it('names the fix when usbipd-win is not installed', async () => {
+    const host = fakeUsbipd([]);
+    host.missing = true;
+    await expect(createUsbipd(host.run).listCandidates()).rejects.toThrow(
+      /usbipd-win is not installed.*winget install.*usbipd/s,
+    );
+  });
+});
+
+describe('usbipd adapter: binding', () => {
+  it('binds the one connected device by bus ID and never passes the serial', async () => {
+    const host = fakeUsbipd([PIXEL]);
+    const result = await createUsbipd(host.run).bind('0A1B2C3D4E5F');
+    expect(host.calls.filter(([verb]) => verb === 'bind')).toEqual([['bind', '--busid', '2-3']]);
+    expect(host.calls.flat().join(' ')).not.toContain('0A1B2C3D4E5F');
+    expect(result).toMatchObject({ busId: '2-3', newlyBound: true, staleRemoved: 0, warnings: [] });
+    expect(host.devices[0].PersistedGuid).not.toBeNull();
+  });
+
+  it('leaves a device that is already bound alone', async () => {
+    const host = fakeUsbipd([{ ...PIXEL, PersistedGuid: GUID_A }]);
+    const result = await createUsbipd(host.run).bind('0A1B2C3D4E5F');
+    expect(host.calls.some(([verb]) => verb === 'bind')).toBe(false);
+    expect(result.newlyBound).toBe(false);
+  });
+
+  it('repairs a phone that came back as a different USB product, removing the old bind', async () => {
+    // Enabling USB debugging can re-enumerate the phone as another product. The old
+    // identity is only a persisted record now; the new one is connected and unbound.
+    const host = fakeUsbipd([
+      {
+        InstanceId: 'USB\\VID_18D1&PID_4EE1\\0A1B2C3D4E5F',
+        Description: 'Pixel 6 (MTP)',
+        BusId: null,
+        PersistedGuid: GUID_A,
+      },
+      PIXEL,
+    ]);
+    const result = await createUsbipd(host.run).bind('0A1B2C3D4E5F');
+    expect(host.calls).toContainEqual(['unbind', '--guid', GUID_A]);
+    expect(host.calls).toContainEqual(['bind', '--busid', '2-3']);
+    expect(result).toMatchObject({ newlyBound: true, staleRemoved: 1 });
+  });
+
+  it('does not touch a bind that belongs to a different serial', async () => {
+    const host = fakeUsbipd([
+      PIXEL,
+      {
+        InstanceId: 'USB\\VID_18D1&PID_4EE7\\OTHER',
+        Description: 'Mine',
+        BusId: '2-4',
+        PersistedGuid: GUID_A,
+      },
+    ]);
+    await createUsbipd(host.run).bind('0A1B2C3D4E5F');
+    expect(host.calls.some(([verb]) => verb === 'unbind')).toBe(false);
+  });
+
+  it.each([
+    [3, 'Access denied; this operation requires administrator privileges.', /elevated/],
+    [1, "There is no device with busid '2-3'.", /unplugged.*rerun/],
+    [1, 'something else broke', /bind failed.*something else broke/],
+  ])('explains a failed bind (exit %i)', async (exitCode, stderr, expected) => {
+    const host = fakeUsbipd([PIXEL]);
+    host.bindExit = exitCode;
+    host.bindStderr = `usbipd: error: ${stderr}\n`;
+    await expect(createUsbipd(host.run).bind('0A1B2C3D4E5F')).rejects.toThrow(expected);
+  });
+
+  it("passes on usbipd-win's warning about an incompatible USB filter driver", async () => {
+    const host = fakeUsbipd([PIXEL]);
+    host.bindStderr =
+      "usbipd: warning: USB filter 'USBPcap' is known to be incompatible with this software; 'bind --force' will be required.\n";
+    const result = await createUsbipd(host.run).bind('0A1B2C3D4E5F');
+    expect(result.warnings.join(' ')).toContain("USB filter 'USBPcap'");
+  });
+
+  it('refuses when usbipd says it bound but the state shows no bind', async () => {
+    const host = fakeUsbipd([PIXEL]);
+    const run = host.run;
+    host.run = (async (args) => {
+      if (args[0] === 'bind') return { exitCode: 0, stdout: '', stderr: '' };
+      return run(args);
+    }) as UsbipdRun;
+    await expect(createUsbipd(host.run).bind('0A1B2C3D4E5F')).rejects.toThrow(/not shown as bound/);
+  });
+});
+
+describe('usbipd adapter: unbinding', () => {
+  it('removes the bind of a phone that is unplugged, by GUID', async () => {
+    const host = fakeUsbipd([{ ...PIXEL, BusId: null, PersistedGuid: GUID_A }]);
+    expect(await createUsbipd(host.run).unbind('0A1B2C3D4E5F')).toEqual({ removed: 1 });
+    expect(host.calls).toContainEqual(['unbind', '--guid', GUID_A]);
+    expect(host.devices).toEqual([]);
+  });
+
+  it('removes every bind recorded for the serial, whatever product it had', async () => {
+    const host = fakeUsbipd([
+      { ...PIXEL, PersistedGuid: GUID_A },
+      {
+        InstanceId: 'USB\\VID_18D1&PID_4EE1\\0A1B2C3D4E5F',
+        Description: 'old',
+        BusId: null,
+        PersistedGuid: '99999999-2222-3333-4444-555555555555',
+      },
+    ]);
+    expect(await createUsbipd(host.run).unbind('0A1B2C3D4E5F')).toEqual({ removed: 2 });
+  });
+
+  it('finds nothing to remove when the phone was never bound', async () => {
+    const host = fakeUsbipd([PIXEL]);
+    expect(await createUsbipd(host.run).unbind('0A1B2C3D4E5F')).toEqual({ removed: 0 });
+  });
+});
+
+/* ---------------------------------------------------------------------------
+ * The firewall rule
+ * ------------------------------------------------------------------------- */
+
+describe('usbipd firewall exposure', () => {
+  it("finds the installer's CAPTURED rule too wide, and narrows it to the WSL path", async () => {
+    const fw = fakeFirewall([installerRow]);
+    expect(await checkUsbipExposure(fw, WSL)).toMatchObject({ state: 'too wide' });
+    await narrowUsbipFirewall(fw, WSL);
+    expect(await checkUsbipExposure(fw, WSL)).toEqual({ state: 'narrow' });
+  });
+
+  it('fails closed when another enabled rule admits USB/IP more widely', async () => {
+    const narrowed = {
+      ...installerRow,
+      interfaceAlias: WSL.adapterAlias,
+      localAddress: WSL.address,
+    };
+    for (const other of [
+      {
+        ...installerRow,
+        name: 'x',
+        displayName: 'Allow 3000-4000',
+        localPort: '3000-4000',
+        program: 'Any',
+      },
+      {
+        ...installerRow,
+        name: 'y',
+        displayName: 'Any port',
+        localPort: 'Any',
+        program: 'Any',
+        interfaceAlias: 'Any',
+      },
+      {
+        ...installerRow,
+        name: 'z',
+        displayName: 'Other adapter',
+        interfaceAlias: 'vEthernet (susentorno-internal)',
+      },
+      {
+        ...narrowed,
+        name: 'w',
+        displayName: 'Two adapters',
+        interfaceAlias: `${WSL.adapterAlias}|Ethernet`,
+      },
+    ]) {
+      const result = await checkUsbipExposure(fakeFirewall([narrowed, other]), WSL);
+      expect(result.state, other.displayName).toBe('too wide');
+      expect(result).toMatchObject({ detail: expect.stringContaining(other.displayName) });
+    }
+  });
+
+  it('ignores rules that cannot admit usbipd: disabled, outbound, blocking, UDP, another port or program', async () => {
+    const narrowed = {
+      ...installerRow,
+      interfaceAlias: WSL.adapterAlias,
+      localAddress: WSL.address,
+    };
+    const wide = { ...installerRow, interfaceAlias: 'Any' };
+    for (const harmless of [
+      { ...wide, enabled: 'False' },
+      { ...wide, direction: 'Outbound' },
+      { ...wide, action: 'Block' },
+      { ...wide, protocol: 'UDP' },
+      { ...wide, localPort: '3241' },
+      { ...wide, localPort: '1-3239' },
+      { ...wide, program: 'C:\\Windows\\System32\\svchost.exe' },
+      { ...wide, service: 'Spooler' },
+    ]) {
+      expect(
+        await checkUsbipExposure(fakeFirewall([narrowed, harmless]), WSL),
+        JSON.stringify(harmless),
+      ).toEqual({
+        state: 'narrow',
+      });
+    }
+  });
+
+  it('reports a missing rule, an unreadable store, and malformed output as not narrow', async () => {
+    expect(await checkUsbipExposure(fakeFirewall([]), WSL)).toMatchObject({ state: 'no rule' });
+    const unreadable = fakeFirewall([installerRow]);
+    unreadable.unreadable = true;
+    expect(await checkUsbipExposure(unreadable, WSL)).toMatchObject({ state: 'unknown' });
+    expect(
+      await checkUsbipExposure({ run: async () => ({ exitCode: 0, stdout: '{"nope":1}' }) }, WSL),
+    ).toMatchObject({ state: 'unknown' });
+  });
+
+  it('refuses to narrow a rule that is not there', async () => {
+    const fw = fakeFirewall([]);
+    fw.setFails = true;
+    await expect(narrowUsbipFirewall(fw, WSL)).rejects.toThrow(
+      /could not be limited.*reinstall usbipd-win/s,
+    );
+  });
+
+  it('quotes the adapter name and address', async () => {
+    const seen: string[] = [];
+    await narrowUsbipFirewall(
+      { run: async (c) => (seen.push(c), { exitCode: 0, stdout: '' }) },
+      { adapterAlias: "vEthernet (WSL); evil'", address: '172.26.144.1' },
+    );
+    expect(seen[0]).toContain("'vEthernet (WSL); evil'''");
+  });
+});
+
+describe('usbipd WSL network and host adb', () => {
+  const nic = (address: string) => [{ address, family: 'IPv4', internal: false }] as never;
+
+  it('finds the one WSL network', () => {
+    expect(
+      findWslNetwork({
+        Ethernet: nic('192.168.67.119'),
+        'vEthernet (WSL (Hyper-V firewall))': nic('172.26.144.1'),
+      }),
+    ).toEqual(WSL);
+  });
+
+  it.each([
+    [{ Ethernet: nic('10.0.0.2') }],
+    [{ 'vEthernet (WSL)': nic('1.1.1.1'), 'vEthernet (WSL (Hyper-V firewall))': nic('2.2.2.2') }],
+  ])('refuses none or several, naming WSL NAT mode', (interfaces) => {
+    expect(() => findWslNetwork(interfaces)).toThrow(/exactly one WSL network adapter.*NAT/s);
+  });
+
+  it('lists host adb.exe process IDs, and treats a failed query as none', async () => {
+    expect(
+      await findHostAdbProcesses({ run: async () => ({ exitCode: 0, stdout: '4242,17\r\n' }) }),
+    ).toEqual([4242, 17]);
+    expect(
+      await findHostAdbProcesses({ run: async () => ({ exitCode: 0, stdout: '\r\n' }) }),
+    ).toEqual([]);
+    expect(
+      await findHostAdbProcesses({ run: async () => ({ exitCode: 1, stdout: 'ERROR: x' }) }),
+    ).toEqual([]);
+  });
+});
+
+describe('usbipd firewall exposure against CAPTURED real rules', () => {
+  const captured = JSON.parse(
+    readFileSync(
+      new URL('../../fixtures/usbipd-win/captured-v5.3.0-activestore-rules.json', import.meta.url),
+      'utf8',
+    ),
+  ) as { wslStandIn: typeof WSL; before: unknown[]; after: unknown[] };
+  const readRows = (rows: unknown[]) => ({
+    run: async () => ({ exitCode: 0, stdout: JSON.stringify(rows) }),
+  });
+
+  it('finds the real installer rule too wide, and no other rule of a real Windows set in the way', async () => {
+    const result = await checkUsbipExposure(readRows(captured.before), captured.wslStandIn);
+    // Only 'usbipd': the Start menu, Windows Security and other app-package rules, which also
+    // allow Any port inbound, are limited to their package and never admit usbipd.exe.
+    expect(result).toEqual({
+      state: 'too wide',
+      detail: "'usbipd' admit TCP 3240 beyond the WSL network",
+    });
+  });
+
+  it('confirms the rule after the real narrowing command ran', async () => {
+    expect(await checkUsbipExposure(readRows(captured.after), captured.wslStandIn)).toEqual({
+      state: 'narrow',
+    });
+  });
+
+  it('does not accept the same rules for a different WSL address', async () => {
+    const other = { ...captured.wslStandIn, address: '172.24.26.1' };
+    expect(await checkUsbipExposure(readRows(captured.after), other)).toMatchObject({
+      state: 'too wide',
+    });
+  });
+});

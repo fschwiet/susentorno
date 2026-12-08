@@ -148,7 +148,7 @@ describe('reconcileVmToSwitch', () => {
     ).rejects.toThrow(/did not reach 'Off'/);
   });
 
-  it('bounds the Stop-VM call itself with a 60-second timeout by default, distinct from the Off-confirmation poll', async () => {
+  it('bounds the Stop-VM call itself with a 3-minute timeout by default, distinct from the Off-confirmation poll', async () => {
     const { exec, calls, timeoutsByCall } = queuedExec([
       vmState('Running'),
       adapter('Default Switch'),
@@ -159,7 +159,7 @@ describe('reconcileVmToSwitch', () => {
     ]);
     await reconcileVmToSwitch({ exec, vmName: 'my-vm' }, 'susentorno-internal');
     expect(calls[2]).toBe("Stop-VM -Name 'my-vm'");
-    expect(timeoutsByCall[2]).toBe(60_000);
+    expect(timeoutsByCall[2]).toBe(180_000);
     expect(timeoutsByCall[3]).toBeUndefined();
   });
 

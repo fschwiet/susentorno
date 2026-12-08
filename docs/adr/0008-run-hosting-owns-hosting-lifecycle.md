@@ -10,4 +10,4 @@
 
 - `run-hosting` must remain running for an isolated guest to obtain an address, resolve names, and reach permitted destinations.
 - Credential and policy changes use [[blue-green-container-swap-for-restarts]] through the stable gateway described by [[loopback-publish-with-node-forwarder]].
-- A fatal MCP-server or proxy-stack failure tears down the owned services together rather than leaving a silently degraded subset.
+- A fatal MCP-server or proxy-stack failure tears down the owned services together rather than leaving a silently degraded subset. The opt-in ADB service is the one exception: its faults after startup are reported and never end hosting ([[adb-through-a-dedicated-ssh-listener]]).

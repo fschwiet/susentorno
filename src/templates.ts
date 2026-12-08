@@ -21,3 +21,11 @@ export function templatesDir(): string {
 export function windowsGuestBridgePath(): string {
   return join(templatesDir(), 'powershell', 'windowsGuestBridge.ps1');
 }
+
+/**
+ * The guest's ADB launcher. Outside every vm-shared-* directory too: it is installed
+ * over PowerShell Direct, beside the keys it uses.
+ */
+export function adbLauncherDir(): string {
+  return join(templatesDir(), 'android-guest');
+}

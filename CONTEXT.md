@@ -52,6 +52,12 @@ susentorno creates development environments in which coding agents run inside is
 
 **Host-run MCP server**: A Model Context Protocol server process that susentorno launches and owns on the host, reachable from an isolated guest at a dedicated hostname through the proxy stack, giving the guest's coding agents host-credentialed tool access without exposing host credentials to the guest itself. _Avoid_: MCP server, tool server
 
+## Android access
+
+**Assigned phone**: The one USB phone an environment has saved for an isolation name, identified by its USB serial, and the only device guests on that Internal switch can reach through the ADB service. Tests assign an Android Emulator in its place. _Avoid_: Shared phone, connected device, test device
+
+**ADB service**: The opt-in part of `run-hosting` that gives guests on the selected Internal switch access to the assigned phone, comprising a confined ADB server and the SSH listener that forwards only to it. It is separate from the proxy stack, and its failure does not end hosting. _Avoid_: ADB proxy, ADB server (when the whole service is meant)
+
 ## Credentials
 
 **Host credential**: A usable credential retained on the trusted host and made available to the proxy stack for a specific external service. _Avoid_: Real token, proxy credential
@@ -73,6 +79,8 @@ susentorno creates development environments in which coding agents run inside is
 **Pre-isolation step**: A provisioning step that runs during the setup phase, before the guest loses general network access. _Avoid_: Pre-script, setup script
 
 **Post-isolation step**: A provisioning step that runs after general network access has been removed from the guest. _Avoid_: Post-script, offline script
+
+**Replay**: A rerun of guest setup that returns the guest to the setup phase and runs every provisioning step again from the start, rather than resuming where a failure stopped. _Avoid_: Resume, retry
 
 **Home settings transform**: An ordered, declarative customization that merges environment-specific values into a guest user's JSON settings. _Avoid_: jq file, settings patch
 

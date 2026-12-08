@@ -22,6 +22,7 @@ import {
   structuralChecksBehavior,
   readProxyCaPem,
   discoverFlowStepPlans,
+  fakeAdb,
   stepFilenameOf,
 } from '../guestSetup/windows/flowFakes';
 
@@ -152,6 +153,7 @@ function environment(
     cwd: CWD,
     prompts,
     createExecutor: (options) => executors.create(options),
+    adb: fakeAdb(),
     clock: fakeClock(),
     out: (line) => out.push(line),
     err: (line) => err.push(line),

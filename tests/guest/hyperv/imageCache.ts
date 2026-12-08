@@ -1,8 +1,8 @@
 import { join } from 'node:path';
 import { repoRoot } from '../../testEnvRoot';
 
-/** The five per-test guests. One differencing disk and one VM each. */
-export type GuestRole = 'phases' | 'e2e' | 'fresh' | 'ambientTrust' | 'windowsE2e';
+/** The per-test guests. One differencing disk and one VM each. */
+export type GuestRole = 'phases' | 'e2e' | 'fresh' | 'ambientTrust' | 'windowsE2e' | 'windowsAdb';
 
 /**
  * One isolation name derives everything this tier touches on the host — the
@@ -12,6 +12,14 @@ export type GuestRole = 'phases' | 'e2e' | 'fresh' | 'ambientTrust' | 'windowsE2
  */
 export const ISOLATION_NAME = 'test';
 export const NAME_PREFIX = `susentorno-${ISOLATION_NAME}`;
+
+/**
+ * The windowsAdb role moves its guest to the Internal switch of this second name, to show
+ * that another isolation name has no path to the first one's ADB service. Only that role
+ * creates it, but every sweep has to cover it, since an aborted run can leave it behind.
+ */
+export const OTHER_ISOLATION_NAME = 'adb-other';
+export const TEST_ISOLATION_NAMES: readonly string[] = [ISOLATION_NAME, OTHER_ISOLATION_NAME];
 
 /**
  * Repo-local rather than under %LOCALAPPDATA%: this project avoids git

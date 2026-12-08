@@ -1,3 +1,12 @@
+import type { AdbClientFile } from '../../android/adbClient';
+import type { AdbServiceState } from '../../android/adbEndpoint';
+import { AdbToolsError } from '../../android/adbToolsError';
+import { AndroidAssignmentError, type AndroidAssignment } from '../../android/assignment';
+import {
+  GuestAdbError,
+  type ProvisionedGuestAdb,
+  type ProvisionGuestAdbOptions,
+} from '../../android/guestAdb';
 import { PromptEndedError, type SetupAnswerPrompts } from '../../cliPrompt';
 import type { PowerShellExec } from '../powerShellExec';
 import { checkRunHostingReady } from '../runHostingReadiness';
@@ -40,7 +49,10 @@ export const HEARTBEAT_INTERVAL_MS = 15_000;
 export const WINDOWS_STOP_TIMEOUT_MS = 3 * 60_000;
 export const WINDOWS_OFF_CONFIRM_TIMEOUT_MS = 60_000;
 
-/** The 14 phases of the spec's phase machine: three host phases, then G1 to G14. */
+/**
+ * The phases of Windows guest setup: three host phases, then G1 to G15.
+ * `setup-guest.md` lists each phase and the state a failure there leaves.
+ */
 export type WindowsSetupPhase =
   | 'H1'
   | 'H2'
@@ -58,7 +70,8 @@ export type WindowsSetupPhase =
   | 'G11'
   | 'G12'
   | 'G13'
-  | 'G14';
+  | 'G14'
+  | 'G15';
 
 const PHASE_DESCRIPTIONS: Record<WindowsSetupPhase, string> = {
   H1: 'host prerequisites and answers',
@@ -77,7 +90,8 @@ const PHASE_DESCRIPTIONS: Record<WindowsSetupPhase, string> = {
   G11: 'isolated-network readiness',
   G12: 'Internal-switch share access',
   G13: 'post-isolation steps',
-  G14: 'completion',
+  G14: 'ADB access',
+  G15: 'completion',
 };
 
 /** 'G3 guest structural checks', the form the failure and the footer print. */
@@ -102,6 +116,9 @@ export type WindowsSetupFailureKind =
   | 'step-transport'
   | 'run-hosting'
   | 'isolated-network'
+  | 'adb-assignment'
+  | 'adb-client'
+  | 'adb-guest'
   | 'unexpected';
 
 export interface ClassifiedError {
@@ -145,6 +162,35 @@ export interface WindowsSetupClock {
   sleep(ms: number, signal?: AbortSignal): Promise<void>;
 }
 
+/**
+ * What G14 needs to give the guest ADB access, or to take it away. The command wires the
+ * real android modules; tests supply fakes.
+ */
+export interface WindowsSetupAdb {
+  /** The command that enables ADB for this environment and isolation name, for the hint. */
+  enableCommand: string;
+  /**
+   * The environment's assignment for the selected isolation name. Null only when there is
+   * none: an unreadable one throws AndroidAssignmentError, which must never read as none.
+   */
+  readAssignment(): AndroidAssignment | null;
+  /** The pinned client files, from the cache android-setup filled. Throws AdbToolsError. */
+  loadClientFiles(): Promise<AdbClientFile[]>;
+  /** Whether a run-hosting that opted in is serving this assignment now. */
+  probeService(options: {
+    address: string;
+    assignment: AndroidAssignment;
+  }): Promise<AdbServiceState>;
+  provision(
+    executor: WindowsGuestExecutor,
+    options: ProvisionGuestAdbOptions,
+  ): Promise<ProvisionedGuestAdb>;
+  remove(
+    executor: WindowsGuestExecutor,
+    options: { signal?: AbortSignal },
+  ): Promise<{ removed: boolean }>;
+}
+
 export interface WindowsSetupDeps {
   /** Host PowerShell, for Hyper-V and networking cmdlets. */
   exec: PowerShellExec;
@@ -164,6 +210,7 @@ export interface WindowsSetupDeps {
    * share. Called in H2, so a malformed plan fails before either password prompt.
    */
   discoverStepPlans: () => WindowsStepPlanResult;
+  adb: WindowsSetupAdb;
 }
 
 class Interrupted extends Error {}
@@ -174,13 +221,15 @@ class Interrupted extends Error {}
  * detects or resumes a prior run: each run starts by putting the VM on the
  * Default Switch, and each failure stops in place without rollback.
  *
- * It runs every phase of the spec's phase machine. H1 through G6: host checks and
+ * It runs every phase. H1 through G6: host checks and
  * step plans, all guest prompts, VM reconciliation, PowerShell Direct
  * readiness, the guest structural checks, the Default-Switch VM share
  * credential, guest trust reconciliation, and the pre-isolation steps. G7
  * through G13: the isolation gate, the Internal-switch credential, isolation,
  * readiness of PowerShell Direct and of the isolated network, Internal-switch
- * share access, and the post-isolation steps. G14 returns success.
+ * share access, and the post-isolation steps. G14 provisions ADB access when the
+ * environment has an assignment for the isolation name, and removes any left in
+ * the guest when it has none. G15 returns success.
  *
  * On any failure or cancellation, cleanup closes the selected-share connection
  * and removes only the share credentials this run wrote but did not verify,
@@ -285,6 +334,11 @@ export async function runWindowsSetup(
     // before either password is asked for.
     const plans = deps.discoverStepPlans();
     if (!plans.ok) return fail({ kind: 'step-plan', message: plans.message });
+
+    // Also before any password: a damaged assignment or a missing client is a host
+    // problem, and finding it after isolation would cost a whole replay.
+    const adbAssignment = deps.adb.readAssignment();
+    const adbClientFiles = adbAssignment ? await guard(deps.adb.loadClientFiles()) : [];
 
     // H3, G1, G2: the guest credential is asked for as a pair, and asked for
     // again as a pair whenever the guest rejects it. The VM is reconciled once.
@@ -541,8 +595,40 @@ export async function runWindowsSetup(
     currentStep = undefined;
     await guard(sharing.close(internalTarget));
 
-    // G14: the executor is disposed below, with every ending's cleanup.
+    // G14: with an assignment, provision; without one, remove what an earlier run left.
+    // It does not need ADB to be enabled in this run.
     announce('G14');
+    if (adbAssignment) {
+      const service = await guard(
+        deps.adb.probeService({ address: context.internalSwitchHostIp, assignment: adbAssignment }),
+      );
+      await guard(
+        deps.adb.provision(executor!, {
+          assignment: adbAssignment,
+          hostIp: context.internalSwitchHostIp,
+          clientFiles: adbClientFiles,
+          signal,
+          onProgress: (line) => out(`setup-guest-windows: G14 ${line}`),
+        }),
+      );
+      out(`setup-guest-windows: G14 '${vmName}' is provisioned for ADB.`);
+      if (service !== 'serving') {
+        out(
+          `setup-guest-windows: G14 ADB is off in this run, so the guest cannot reach the device yet. ` +
+            `To enable it, start '${deps.adb.enableCommand}' in this directory.`,
+        );
+      }
+    } else {
+      const { removed } = await guard(deps.adb.remove(executor!, { signal }));
+      if (removed) {
+        out(
+          `setup-guest-windows: G14 this environment has no assigned device, so the ADB access an earlier run left in '${vmName}' was removed.`,
+        );
+      }
+    }
+
+    // G15: the executor is disposed below, with every ending's cleanup.
+    announce('G15');
     return { kind: 'success', vmName, credentials: sharing.ledger.entries() };
   };
 
@@ -602,6 +688,16 @@ function classify(
 ): ClassifiedError {
   if (error instanceof VmReconcileError) return { kind: 'vm-reconcile', message: error.message };
   if (error instanceof GuestCheckError) return { kind: 'guest-check', message: error.message };
+  if (error instanceof AndroidAssignmentError) {
+    return { kind: 'adb-assignment', message: error.message };
+  }
+  if (error instanceof AdbToolsError) return { kind: 'adb-client', message: error.message };
+  if (error instanceof GuestAdbError) {
+    return {
+      kind: 'adb-guest',
+      message: `${error.message} Nothing else was changed; rerun to converge.`,
+    };
+  }
   if (error instanceof ShareCredentialError) {
     return { kind: 'share-credential', message: error.message };
   }

@@ -343,6 +343,20 @@ describe('setup-guest-windows against a disposable Windows 11 guest', () => {
     });
   });
 
+  describe('a guest set up without an assignment has no ADB access', () => {
+    it('ran G14, which found nothing to remove', () => {
+      expect(run2.output).toContain('setup-guest-windows: G14 ADB access...');
+      expect(run2.output).not.toContain('was removed');
+    });
+
+    it('has no ADB folder, so no adb.exe, launcher, or forwarding key', async () => {
+      const stdout = await capture(
+        "Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'susentorno-adb')",
+      );
+      expect(stdout.trim()).toBe('False');
+    });
+  });
+
   describe('reboot evidence', () => {
     it('is written for every run, with the production probe and the installer step outcomes', () => {
       const evidence = readFileSync(rebootEvidencePath, 'utf8');
@@ -409,7 +423,7 @@ describe('setup-guest-windows against a disposable Windows 11 guest', () => {
   describe('the network boundary behaves', () => {
     it('allows an allow-listed :80 host', async () => {
       const stdout = await capture(
-        "& curl.exe -s -o NUL -w '%{http_code}' --max-time 20 http://archive.ubuntu.com/",
+        "& curl.exe -s -o NUL -w '%{http_code}' --max-time 20 http://archive.ubuntu.com/ubuntu/dists/noble/InRelease",
       );
       expect(Number(stdout.trim())).toBeLessThan(400);
     });

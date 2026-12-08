@@ -32,6 +32,7 @@ export async function createWindowsTestGuest(
   role: GuestRole,
   switchName: string,
   artifactsDir: string,
+  { startupMemoryMiB = 4096 }: { startupMemoryMiB?: number } = {},
 ): Promise<WindowsTestGuest> {
   const vmName = roleVmName(role);
   const vhdPath = roleVhdPath(role);
@@ -41,7 +42,7 @@ export async function createWindowsTestGuest(
   for (const [command, what] of [
     [buildNewDifferencingVhdCommand(vhdPath, windowsGoldenVhdPath), 'create the differencing disk'],
     [
-      buildNewVmCommand(vmName, { memoryStartupBytes: 4096 * 1024 ** 2, switchName }),
+      buildNewVmCommand(vmName, { memoryStartupBytes: startupMemoryMiB * 1024 ** 2, switchName }),
       'create the VM',
     ],
     [buildAddVmHardDiskCommand(vmName, vhdPath), 'attach the differencing disk'],

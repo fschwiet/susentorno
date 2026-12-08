@@ -11,6 +11,8 @@ import { registerSetupGuestUnix } from './commands/setupGuestUnix';
 import { registerSetupGuestWindows } from './commands/setupGuestWindows';
 import { registerCreateHostNetwork } from './commands/createHostNetwork';
 import { registerDeleteHostNetwork } from './commands/deleteHostNetwork';
+import { registerAndroidSetup } from './commands/androidSetup';
+import { registerAndroidSetupGuest } from './commands/androidSetupGuest';
 
 const program = new Command();
 
@@ -29,5 +31,7 @@ registerSetupGuestUnix(program);
 registerSetupGuestWindows(program);
 registerCreateHostNetwork(program);
 registerDeleteHostNetwork(program);
+registerAndroidSetup(program);
+registerAndroidSetupGuest(program);
 
 await program.parseAsync();

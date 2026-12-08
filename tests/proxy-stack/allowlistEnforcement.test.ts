@@ -159,7 +159,9 @@ describe('proxy stack policy enforcement', () => {
           {
             host: '127.0.0.1',
             port: HTTP_PORT,
-            path: '/',
+            // A real file: the archive's own server may answer 403 for a directory,
+            // which would look like a proxy denial.
+            path: '/ubuntu/dists/noble/InRelease',
             headers: { host: 'archive.ubuntu.com' },
           },
           (res) => {

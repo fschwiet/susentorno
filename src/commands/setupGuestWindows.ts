@@ -1,8 +1,13 @@
 import { readFileSync } from 'node:fs';
-import type { NetworkInterfaceInfo } from 'node:os';
+import { homedir, type NetworkInterfaceInfo } from 'node:os';
 import { join } from 'node:path';
 import type { Command } from 'commander';
 import { promptText, promptMasked, type SetupAnswerPrompts } from '../cliPrompt';
+import { loadAdbClientFiles } from '../android/adbClient';
+import { probeAdbService } from '../android/adbEndpoint';
+import { readAndroidAssignment } from '../android/assignment';
+import { provisionGuestAdb, removeGuestAdb } from '../android/guestAdb';
+import { envPaths } from '../envPaths';
 import { sleep as abortableSleep } from '../runHosting/abortableSleep';
 import { DEFAULT_NAT_ADAPTER } from '../runHosting/forwarder';
 import { createRealPowerShellExec, type PowerShellExec } from '../guestSetup/powerShellExec';
@@ -26,6 +31,7 @@ import { describeTarget } from '../guestSetup/windows/shareCredential';
 import {
   describePhase,
   runWindowsSetup,
+  type WindowsSetupAdb,
   type WindowsSetupClock,
   type WindowsSetupDeps,
   type WindowsSetupOutcome,
@@ -73,6 +79,8 @@ export interface SetupGuestWindowsEnvironment {
   /** Discovers the generated share's step plans. Defaults to reading the real directories. */
   discoverStepPlans?: (vmSharedWindowsPath: string) => WindowsStepPlanResult;
   interfaces?: NodeJS.Dict<NetworkInterfaceInfo[]>;
+  /** G14's ADB access. Defaults to the environment's saved assignment and the real guest provisioning. */
+  adb?: WindowsSetupAdb;
 }
 
 function describeOutcome(outcome: Exclude<WindowsSetupOutcome, { kind: 'success' }>): string {
@@ -127,6 +135,16 @@ export async function executeSetupGuestWindows(
         context: host.context,
         discoverStepPlans: () =>
           (env.discoverStepPlans ?? discoverWindowsStepPlans)(host.context.vmSharedWindowsPath),
+        adb: env.adb ?? {
+          enableCommand: `susentorno run-hosting --android${
+            options.isolationName === undefined ? '' : ` --isolation-name ${options.isolationName}`
+          }`,
+          readAssignment: () => readAndroidAssignment(envPaths(env.cwd), options.isolationName),
+          loadClientFiles: () => loadAdbClientFiles({ homedir: homedir() }),
+          probeService: probeAdbService,
+          provision: provisionGuestAdb,
+          remove: removeGuestAdb,
+        },
         readProxyCaPem: () =>
           (env.readFile ?? ((path) => readFileSync(path, 'utf8')))(
             join(host.context.vmSharedWindowsPath, 'cert.pem'),

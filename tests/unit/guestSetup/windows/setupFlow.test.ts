@@ -4,6 +4,9 @@ import {
   type WindowsGuestCredential,
   type WindowsGuestResult,
 } from '../../../../src/guestSetup/windows/guestExecutor';
+import { AdbToolsError } from '../../../../src/android/adbToolsError';
+import { AndroidAssignmentError } from '../../../../src/android/assignment';
+import { GuestAdbError } from '../../../../src/android/guestAdb';
 import { PENDING_REBOOT_SCRIPT } from '../../../../src/guestSetup/windows/guestChecks';
 import { ISOLATED_PROBE_HEADER } from '../../../../src/guestSetup/windows/isolatedReadiness';
 import {
@@ -20,6 +23,7 @@ import {
   HOST_CONTEXT,
   authRejection,
   discoverFlowStepPlans,
+  fakeAdb,
   fakeClock,
   fakeExecutors,
   fakeHyperV,
@@ -30,12 +34,14 @@ import {
   shareGuest,
   structuralChecksBehavior,
   trustGuest,
+  FLOW_ASSIGNMENT,
   FLOW_AMBIENT_ROOT,
   FLOW_PROXY_CA,
   FLOW_STEP_PLANS,
   stepFilenameOf,
   stepLocationOf,
   type EventLog,
+  type FakeAdb,
   type FakeHyperV,
   type GuestBehavior,
   type ShareGuest,
@@ -61,6 +67,7 @@ interface Harness {
   asked: ReturnType<typeof scriptedPrompts>['asked'];
   executors: ReturnType<typeof fakeExecutors>;
   clock: ReturnType<typeof fakeClock>;
+  adb: FakeAdb;
 }
 
 async function run(
@@ -77,6 +84,7 @@ async function run(
     readProxyCaPem?: () => string;
     stepPlans?: WindowsStepPlanResult;
     signal?: AbortSignal;
+    adb?: Parameters<typeof fakeAdb>[0];
   } = {},
 ): Promise<Harness> {
   const events: EventLog = [];
@@ -102,6 +110,7 @@ async function run(
   });
   const clock = fakeClock();
   const out: string[] = [];
+  const adb = fakeAdb(options.adb);
   const deps: WindowsSetupDeps = {
     exec: hyperV.exec,
     createExecutor: (opts) => executors.create(opts),
@@ -112,6 +121,7 @@ async function run(
     },
     clock,
     context: HOST_CONTEXT,
+    adb,
     readProxyCaPem: options.readProxyCaPem ?? readProxyCaPem,
     discoverStepPlans: () => {
       events.push('host:discover-step-plans');
@@ -123,7 +133,7 @@ async function run(
     options.flags ?? {},
     options.signal ?? new AbortController().signal,
   );
-  return { outcome, out, events, hyperV, trust, asked, executors, clock };
+  return { outcome, out, events, hyperV, trust, asked, executors, clock, adb };
 }
 
 const announcements = (out: string[]): string[] =>
@@ -159,6 +169,7 @@ describe('runWindowsSetup: the happy path', () => {
       'G12',
       'G13',
       'G14',
+      'G15',
     ]);
     expect(hyperV.state).toMatchObject({ vmState: 'Running', switchName: 'susentorno-internal' });
   });
@@ -185,7 +196,8 @@ describe('runWindowsSetup: the happy path', () => {
     expect(out).toContain('setup-guest-windows: G11 isolated-network readiness...');
     expect(out).toContain('setup-guest-windows: G12 Internal-switch share access...');
     expect(out).toContain('setup-guest-windows: G13 post-isolation steps...');
-    expect(out).toContain('setup-guest-windows: G14 completion...');
+    expect(out).toContain('setup-guest-windows: G14 ADB access...');
+    expect(out).toContain('setup-guest-windows: G15 completion...');
   });
 
   it('prompts in the documented order, with the share name defaulting to vm-shared-windows', async () => {
@@ -896,6 +908,7 @@ describe('G4: VM share credentials', () => {
           clock: fakeClock(),
           context: HOST_CONTEXT,
           readProxyCaPem,
+          adb: fakeAdb(),
           discoverStepPlans: discoverFlowStepPlans,
           createExecutor: ({ vmName, credential }) => ({
             vmName,
@@ -966,6 +979,7 @@ describe('Ctrl+C while a share credential is being replaced', () => {
         clock: fakeClock(),
         context: HOST_CONTEXT,
         readProxyCaPem,
+        adb: fakeAdb(),
         discoverStepPlans: discoverFlowStepPlans,
         createExecutor: ({ vmName, credential }) => ({
           vmName,
@@ -1086,6 +1100,7 @@ describe('cancellation', () => {
         clock: fakeClock(),
         context: HOST_CONTEXT,
         readProxyCaPem,
+        adb: fakeAdb(),
         discoverStepPlans: discoverFlowStepPlans,
         createExecutor: ({ vmName }) => {
           const record = { disposed: false };
@@ -1916,7 +1931,220 @@ describe('G13 post-isolation steps', () => {
   });
 });
 
-describe('G14 completion', () => {
+describe('G14 ADB access', () => {
+  const adbLines = (out: string[]): string[] => out.filter((line) => line.includes(' G14 '));
+
+  describe('without an assignment', () => {
+    it('removes earlier ADB access from the guest after the post-isolation steps', async () => {
+      const { adb, events, outcome } = await run({
+        adb: { remove: async () => ({ removed: true }) },
+      });
+      expect(outcome.kind).toBe('success');
+      expect(adb.calls).toEqual(['read-assignment', 'remove']);
+      expect(adb.provisioned).toEqual([]);
+      expect(events.indexOf('out:setup-guest-windows: G14 ADB access...')).toBeGreaterThan(
+        events.indexOf('out:setup-guest-windows: G13 post-isolation steps...'),
+      );
+    });
+
+    it('says so when it removed something', async () => {
+      const { out } = await run({ adb: { remove: async () => ({ removed: true }) } });
+      expect(adbLines(out).join('\n')).toContain('was removed');
+    });
+
+    it('succeeds quietly when there was nothing to remove', async () => {
+      const { out, outcome } = await run();
+      expect(outcome.kind).toBe('success');
+      expect(adbLines(out)).toEqual(['setup-guest-windows: G14 ADB access...']);
+    });
+
+    it('classifies a failed removal as a problem in the guest, names G14, and keeps the credentials', async () => {
+      const { outcome, executors } = await run({
+        adb: {
+          remove: async () => {
+            throw new GuestAdbError('could not remove the ADB folder from VM win-dev.');
+          },
+        },
+      });
+      const failure = expectFailure(outcome);
+      expect(failure.phase).toBe('G14');
+      expect(failure.error.kind).toBe('adb-guest');
+      expect(failure.error.message).toContain('could not remove');
+      expect(failure.error.message).toContain('rerun');
+      expect(failure.credentials).toHaveLength(2);
+      expect(executors.created.every((e) => e.disposed)).toBe(true);
+    });
+  });
+
+  describe('with an assignment', () => {
+    it('provisions the guest from the Internal-switch address with the saved assignment', async () => {
+      const { adb, outcome, events } = await run({ adb: { assignment: FLOW_ASSIGNMENT } });
+      expect(outcome.kind).toBe('success');
+      expect(adb.calls).toEqual(['read-assignment', 'load-client-files', 'probe', 'provision']);
+      expect(adb.provisioned).toHaveLength(1);
+      expect(adb.provisioned[0]).toMatchObject({
+        assignment: FLOW_ASSIGNMENT,
+        hostIp: INTERNAL_IP,
+        clientFiles: [{ name: 'adb.exe' }],
+      });
+      expect(events.indexOf('out:setup-guest-windows: G14 ADB access...')).toBeGreaterThan(
+        events.indexOf('out:setup-guest-windows: G13 post-isolation steps...'),
+      );
+    });
+
+    it('does not require ADB to be on in this run, and says how to turn it on', async () => {
+      for (const service of ['unreachable', 'other-keys'] as const) {
+        const { outcome, out } = await run({ adb: { assignment: FLOW_ASSIGNMENT, service } });
+        expect(outcome.kind, service).toBe('success');
+        expect(adbLines(out).join('\n'), service).toContain(
+          "start 'susentorno run-hosting --android'",
+        );
+      }
+    });
+
+    it('stays silent about enabling it when hosting is already serving it', async () => {
+      const { outcome, out } = await run({
+        adb: { assignment: FLOW_ASSIGNMENT, service: 'serving' },
+      });
+      expect(outcome.kind).toBe('success');
+      expect(adbLines(out).join('\n')).not.toContain('run-hosting');
+    });
+
+    it('shows the provisioning progress under the phase', async () => {
+      const { out } = await run({
+        adb: {
+          assignment: FLOW_ASSIGNMENT,
+          provision: async ({ onProgress }) => onProgress?.('installing adb.exe'),
+        },
+      });
+      expect(out).toContain('setup-guest-windows: G14 installing adb.exe');
+    });
+
+    it('never prints or returns the forwarding key or the ADB key', async () => {
+      const { out, outcome } = await run({ adb: { assignment: FLOW_ASSIGNMENT } });
+      const text = JSON.stringify({ out, outcome });
+      expect(text).not.toContain(FLOW_ASSIGNMENT.forwardingKey.privateKey);
+      expect(text).not.toContain(FLOW_ASSIGNMENT.adbKey.privateKey);
+    });
+
+    it('classifies a problem in the guest, names G14, keeps the credentials, and tells the operator to rerun', async () => {
+      const { outcome, executors, hyperV } = await run({
+        adb: {
+          assignment: FLOW_ASSIGNMENT,
+          provision: async () => {
+            throw new GuestAdbError('VM win-dev does not have the Windows OpenSSH client.');
+          },
+        },
+      });
+      const failure = expectFailure(outcome);
+      expect(failure.phase).toBe('G14');
+      expect(failure.error.kind).toBe('adb-guest');
+      expect(failure.error.message).toContain('OpenSSH client');
+      expect(failure.error.message).toContain('rerun');
+      expect(failure.credentials).toEqual([
+        { role: 'default', hostIp: DEFAULT_IP, status: 'verified' },
+        { role: 'internal', hostIp: INTERNAL_IP, status: 'verified' },
+      ]);
+      expect(hyperV.state).toMatchObject({ vmState: 'Running', switchName: INTERNAL_SWITCH });
+      expect(executors.created.every((e) => e.disposed)).toBe(true);
+    });
+
+    it('classifies a lost guest like any other phase does', async () => {
+      const { outcome } = await run({
+        adb: {
+          assignment: FLOW_ASSIGNMENT,
+          provision: async () => {
+            throw new WindowsGuestError('transport', 'the bridge died');
+          },
+        },
+      });
+      const failure = expectFailure(outcome);
+      expect(failure.phase).toBe('G14');
+      expect(failure.error.kind).toBe('guest-transport');
+    });
+  });
+
+  describe('a saved assignment that cannot be used', () => {
+    it('fails before the guest credential prompt, naming the fix, instead of treating it as no assignment', async () => {
+      const { outcome, adb, asked, executors } = await run({
+        adb: {
+          assignment: new AndroidAssignmentError(
+            "the saved assignment at x is damaged. Run 'susentorno android-setup --clear', then assign the device again.",
+          ),
+        },
+      });
+      const failure = expectFailure(outcome);
+      expect(failure.phase).toBe('H2');
+      expect(failure.error.kind).toBe('adb-assignment');
+      expect(failure.error.message).toContain('android-setup --clear');
+      expect(asked.map((a) => a.question)).not.toContain('Guest password');
+      expect(executors.created).toEqual([]);
+      expect(adb.calls).not.toContain('remove');
+    });
+
+    it('fails before the guest credential prompt when the pinned client cannot be loaded', async () => {
+      const { outcome, asked } = await run({
+        adb: {
+          assignment: FLOW_ASSIGNMENT,
+          clientFiles: async () => {
+            throw new AdbToolsError(
+              "the Platform-Tools archive is damaged. Run 'susentorno android-setup'.",
+            );
+          },
+        },
+      });
+      const failure = expectFailure(outcome);
+      expect(failure.phase).toBe('H2');
+      expect(failure.error.kind).toBe('adb-client');
+      expect(asked.map((a) => a.question)).not.toContain('Guest password');
+    });
+  });
+
+  describe('Ctrl+C', () => {
+    it.each(['provisioning', 'removal'])(
+      'during %s is a cancellation in G14, as in every phase',
+      async (what) => {
+        const controller = new AbortController();
+        const hang = (signal?: AbortSignal) =>
+          new Promise<never>((_resolve, reject) => {
+            signal?.addEventListener('abort', () =>
+              reject(new WindowsGuestError('cancelled', 'stop')),
+            );
+          });
+        const pending = run({
+          signal: controller.signal,
+          adb:
+            what === 'provisioning'
+              ? {
+                  assignment: FLOW_ASSIGNMENT,
+                  provision: ({ signal }) => {
+                    controller.abort();
+                    return hang(signal);
+                  },
+                }
+              : {
+                  remove: (signal) => {
+                    controller.abort();
+                    return hang(signal);
+                  },
+                },
+        });
+        const { outcome, executors } = await pending;
+        expect(outcome).toMatchObject({ kind: 'cancelled', phase: 'G14', reason: 'interrupt' });
+        expect(executors.created.every((e) => e.disposed)).toBe(true);
+      },
+    );
+
+    it('hands the run signal to the guest module so an in-flight call is aborted', async () => {
+      const { adb } = await run({ adb: { assignment: FLOW_ASSIGNMENT } });
+      expect(adb.provisioned[0].signal).toBeInstanceOf(AbortSignal);
+      const removal = await run();
+      expect(removal.adb.removalSignals[0]).toBeInstanceOf(AbortSignal);
+    });
+  });
+});
+
+describe('G15 completion', () => {
   it('disposes the executor and returns a success carrying the VM and the credential ledger', async () => {
     const { outcome, executors } = await run();
     expect(outcome).toEqual({

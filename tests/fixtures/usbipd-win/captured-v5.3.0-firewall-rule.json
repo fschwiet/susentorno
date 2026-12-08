@@ -1,0 +1,18 @@
+{
+  "_provenance": "CAPTURED from a real usbipd-win 5.3.0 (usbipd-win_5.3.0_x64.msi, sha256 1c984914aec944de19b64eff232421439629699f8138e3ddc29301175bc6d938, Authenticode-valid) installed silently with msiexec /qn in a disposable Windows 11 guest (10.0.26300) on 2026-12-08. The properties are what Get-NetFirewallRule and its port, address, interface and application filters reported for DisplayName usbipd. The installer definition is Installer/Server.wxs at tag v5.3.0.",
+  "rule": {
+    "Name": "{C83995C1-9E21-4F3C-941D-596358B0E60A}",
+    "DisplayName": "usbipd",
+    "Enabled": "True",
+    "Direction": "Inbound",
+    "Action": "Allow",
+    "Profile": "Any",
+    "Protocol": "TCP",
+    "LocalPort": "3240",
+    "RemoteAddress": "LocalSubnet",
+    "LocalAddress": "Any",
+    "InterfaceAlias": "Any",
+    "Program": "C:\\Program Files\\usbipd-win\\usbipd.exe",
+    "Description": "Allow computers on local subnets to access the USBIP Device Host service."
+  }
+}

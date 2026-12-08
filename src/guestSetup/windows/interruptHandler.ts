@@ -19,6 +19,8 @@ export interface InterruptSource {
 }
 
 export interface WatchForInterruptOptions {
+  /** The command to name in messages. Defaults to setup-guest-windows. */
+  command?: string;
   /** Normally `process`. */
   source: InterruptSource;
   /** Aborted on the first Ctrl+C so the in-flight guest work returns promptly. */
@@ -42,23 +44,24 @@ function defaultSetTimer(callback: () => void, ms: number): () => void {
  */
 export function watchForInterrupt(options: WatchForInterruptOptions): () => void {
   const setTimer = options.setTimer ?? defaultSetTimer;
+  const command = options.command ?? 'setup-guest-windows';
   let interrupts = 0;
   let cancelTimer: (() => void) | undefined;
 
   const onInterrupt = (): void => {
     interrupts++;
     if (interrupts > 1) {
-      options.print('setup-guest-windows: second Ctrl+C, exiting immediately.');
+      options.print(`${command}: second Ctrl+C, exiting immediately.`);
       options.exit(CANCELLED_EXIT_CODE);
       return;
     }
     options.print(
-      'setup-guest-windows: Ctrl+C received, cancelling and cleaning up (up to 30 seconds). ' +
+      `${command}: Ctrl+C received, cancelling and cleaning up (up to 30 seconds). ` +
         'Press Ctrl+C again to exit immediately.',
     );
     options.controller.abort();
     cancelTimer = setTimer(() => {
-      options.print('setup-guest-windows: cleanup did not finish in time, exiting.');
+      options.print(`${command}: cleanup did not finish in time, exiting.`);
       options.exit(CANCELLED_EXIT_CODE);
     }, CLEANUP_DEADLINE_MS);
   };

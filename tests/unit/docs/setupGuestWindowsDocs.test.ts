@@ -103,7 +103,7 @@ describe('setup-guest.md Windows section matches setup-guest-windows', () => {
   it('lists every phase the flow announces', () => {
     const phases: WindowsSetupPhase[] = [
       'H1', 'H2', 'H3', 'G1', 'G2', 'G3', 'G4', 'G5', 'G6',
-      'G7', 'G8', 'G9', 'G10', 'G11', 'G12', 'G13', 'G14',
+      'G7', 'G8', 'G9', 'G10', 'G11', 'G12', 'G13', 'G14', 'G15',
     ];
     for (const phase of phases) {
       expect(describePhase(phase), phase).toMatch(new RegExp(`^${phase} `));

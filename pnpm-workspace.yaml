@@ -1,4 +1,8 @@
 pmOnFail: warn
 
+# ssh2's native addons only speed up its crypto. It falls back to pure JavaScript,
+# so installing susentorno needs no C++ toolchain.
 allowBuilds:
+  cpu-features: false
   esbuild: true
+  ssh2: false

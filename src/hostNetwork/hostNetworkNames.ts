@@ -13,6 +13,8 @@ export interface HostNetworkNames {
   dnsRuleName: string;
   dhcpRuleName: string;
   smbRuleName: string;
+  /** Created by android-setup, not create-host-network. */
+  adbRuleName: string;
 }
 
 /**
@@ -46,6 +48,7 @@ export function resolveHostNetworkNames(isolationName?: string): HostNetworkName
     dnsRuleName: `${prefix} DNS stub (VM inbound)`,
     dhcpRuleName: `${prefix} DHCP (VM inbound)`,
     smbRuleName: `${prefix} share (VM inbound)`,
+    adbRuleName: `${prefix} ADB SSH (VM inbound)`,
   };
 }
 
