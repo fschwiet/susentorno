@@ -41,6 +41,12 @@ export interface UsbTransportOptions {
    * run killed in between leaves a way to find the phone again. Holds the serial only.
    */
   record?: AttachmentRecord;
+  /**
+   * Whether a live ADB container of another environment or isolation name holds the serial.
+   * Asked only about a phone that is already attached. Rejects when it cannot tell, and then
+   * nothing is detached. Without it, an attached phone is taken.
+   */
+  heldElsewhere?: (serial: string) => Promise<boolean>;
   clock?: Clock;
 }
 
@@ -59,6 +65,7 @@ export function createUsbTransport({
   usb,
   linux,
   record,
+  heldElsewhere,
   clock = realClock,
 }: UsbTransportOptions): DeviceTransport {
   requireSerial(serial);
@@ -126,9 +133,22 @@ export function createUsbTransport({
   return {
     async acquire(): Promise<AcquiredDevice> {
       const located = await locate();
-      // Attached by an earlier run or a person: start afresh, so the sequence below is
-      // the whole of what makes it servable.
-      if (located.attached) await usb.detach(serial);
+      if (located.attached) {
+        // Another run that is serving it keeps it, and this one waits. Docker not being able
+        // to say is a fault here, since taking the phone could cut that run off.
+        if (await heldElsewhere?.(serial)) {
+          throw new DeviceUnavailableError(
+            'the phone is attached to WSL and a running ADB container of another environment or host network holds it',
+            {
+              action:
+                'Another susentorno run on this host is serving this phone. Stop that run (or its ADB access). Access then returns here by itself',
+            },
+          );
+        }
+        // Attached by an earlier run or a person: start afresh, so the sequence below is
+        // the whole of what makes it servable.
+        await usb.detach(serial);
+      }
       // Set before the attach, which can fail having done part of its work.
       let mayBeAttached = false;
       let busId: string | undefined;

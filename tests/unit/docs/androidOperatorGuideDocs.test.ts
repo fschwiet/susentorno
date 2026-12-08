@@ -91,6 +91,8 @@ describe('setup-android.md matches the Android commands', () => {
     ['src/android/adbService.ts', 'removing the ADB container'],
     ['src/commands/androidSetup.ts', 'which an earlier run-hosting had left attached.'],
     ['src/android/usbTransport.ts', 'to share it again. Access then returns by itself'],
+    ['src/android/usbTransport.ts', 'a running ADB container of another environment or host network holds it'],
+    ['src/android/usbTransport.ts', 'Another susentorno run on this host is serving this phone. Stop that run (or its ADB access). Access then returns here by itself'],
     ['src/android/usbipd.ts', 'usbipd-win is not installed.'],
     ['src/android/usbipd.ts', 'mirrored networking is not supported'],
     ['src/android/usbipd.ts', 'If another Windows program '],

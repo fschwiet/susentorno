@@ -200,18 +200,37 @@ async function releasePhone(
   all: HostAdbContainer[],
   detachPhone: (serial: string) => Promise<void>,
 ): Promise<'detached' | 'left alone'> {
-  const heldElsewhere = all.some(
+  const held = heldElsewhere(serial, all);
+  if (!held) await detachPhone(serial);
+  // Reached only once the phone is detached or is someone else's, so the record has done its job.
+  if (sameSerial(readAttachmentRecord(paths, isolationName) ?? null, serial)) {
+    clearAttachmentRecord(paths, isolationName);
+  }
+  return held ? 'left alone' : 'detached';
+}
+
+/** A live container of another environment or isolation name holds this serial. */
+function heldElsewhere(serial: string, all: HostAdbContainer[]): boolean {
+  return all.some(
     ({ own, live, device }) =>
       !own &&
       live &&
       sameSerial(device?.startsWith('usb:') ? device.slice('usb:'.length) : null, serial),
   );
-  if (!heldElsewhere) await detachPhone(serial);
-  // Reached only once the phone is detached or is someone else's, so the record has done its job.
-  if (sameSerial(readAttachmentRecord(paths, isolationName) ?? null, serial)) {
-    clearAttachmentRecord(paths, isolationName);
-  }
-  return heldElsewhere ? 'left alone' : 'detached';
+}
+
+/**
+ * Whether another susentorno run on this host is serving the phone, so that this one must
+ * not take it. This environment's own leftovers do not count, since cleanup removes them.
+ * Throws when Docker cannot say, and the caller must then not detach anything.
+ */
+export async function isPhoneHeldElsewhere(
+  paths: EnvPaths,
+  isolationName: string | undefined,
+  serial: string,
+  docker: DockerCli = realDockerCli,
+): Promise<boolean> {
+  return heldElsewhere(serial, await findHostAdbContainers(paths, isolationName, docker));
 }
 
 export async function removeAdbContainer(docker: DockerCli, container: string): Promise<void> {

@@ -16,6 +16,7 @@ import { requireAdbImage } from './adbTools';
 import { realDockerCli, type DockerCli } from './dockerCli';
 import type { DeviceTransport } from './deviceTransport';
 import { createEmulatorTransport } from './emulatorTransport';
+import { isPhoneHeldElsewhere } from './adbContainers';
 import { attachmentRecordFor } from './attachmentRecord';
 import { createUsbLinuxSide } from './usbLinux';
 import { createUsbTransport } from './usbTransport';
@@ -87,7 +88,7 @@ export async function confirmAdbOptIn(
     paths,
     assignment.device,
     isolationName,
-    { exec, usb, interfaces },
+    { exec, usb, docker, interfaces },
     setup,
   );
   if (!phoneOffline && !ask) {
@@ -184,6 +185,7 @@ async function createTransport(
     usb,
     linux: createUsbLinuxSide(),
     record: attachmentRecordFor(paths, isolationName),
+    heldElsewhere: (serial) => isPhoneHeldElsewhere(paths, isolationName, serial, docker),
   });
 }
 

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   adbContainerLabels,
   findAdbContainers,
+  isPhoneHeldElsewhere,
   releaseRecordedPhone,
   removeLeftoverAdbContainers,
 } from '../../../src/android/adbContainers';
@@ -386,5 +387,50 @@ describe('detaching a phone that a killed run recorded', () => {
       ).rejects.toThrow('could not detach');
       expect(hosted()).toBe('SERIAL1');
     });
+  });
+});
+
+describe('whether another run is serving a phone', () => {
+  const held = (
+    containers: Record<string, Record<string, string>>,
+    status: Record<string, string> = {},
+    serial = 'SERIAL1',
+  ) => {
+    const fake = fakeDocker(containers);
+    Object.assign(fake.status, status);
+    return isPhoneHeldElsewhere(HERE, 'test', serial, fake.docker);
+  };
+
+  it('is true for a live container of another environment, or another isolation name', async () => {
+    expect(await held({ theirs: adbContainerLabels(ELSEWHERE, 'test', PHONE) })).toBe(true);
+    expect(await held({ theirs: adbContainerLabels(HERE, 'other', PHONE) })).toBe(true);
+    expect(
+      await held({ theirs: adbContainerLabels(ELSEWHERE, 'test', PHONE) }, {}, 'serial1'),
+    ).toBe(true);
+  });
+
+  it('is false for the own leftover of this environment and isolation name, which cleanup removes', async () => {
+    expect(await held({ own: adbContainerLabels(HERE, 'test', PHONE) })).toBe(false);
+  });
+
+  it('is false when nothing holds it, or only a stopped container or another phone does', async () => {
+    expect(await held({})).toBe(false);
+    expect(
+      await held({ theirs: adbContainerLabels(ELSEWHERE, 'test', PHONE) }, { theirs: 'exited' }),
+    ).toBe(false);
+    expect(
+      await held({
+        theirs: adbContainerLabels(ELSEWHERE, 'test', { kind: 'usb', serial: 'OTHER9' }),
+      }),
+    ).toBe(false);
+    expect(await held({ theirs: adbContainerLabels(ELSEWHERE, 'test', EMULATOR) })).toBe(false);
+  });
+
+  it('throws when Docker cannot answer, rather than saying no', async () => {
+    const fake = fakeDocker({});
+    fake.answers.ps = () => failed('the daemon is not running');
+    await expect(isPhoneHeldElsewhere(HERE, 'test', 'SERIAL1', fake.docker)).rejects.toThrow(
+      /the daemon is not running/,
+    );
   });
 });

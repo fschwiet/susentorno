@@ -32,6 +32,9 @@ function setup(windows: FakeDevice[] = [BOUND]) {
     /** What the attachment record was told, in order. */
     record: [] as string[],
     saveError: undefined as Error | undefined,
+    /** Whether a live ADB container of another environment holds the phone, or why that is unknown. */
+    held: false as boolean | Error,
+    heldChecks: 0,
   };
   const run = usb.run;
   usb.run = async (args) => {
@@ -74,6 +77,11 @@ function setup(windows: FakeDevice[] = [BOUND]) {
     usb: createUsbipd((args) => usb.run(args)),
     linux,
     clock,
+    heldElsewhere: async () => {
+      world.heldChecks++;
+      if (world.held instanceof Error) throw world.held;
+      return world.held;
+    },
     record: {
       save(serial: string) {
         if (world.saveError) throw world.saveError;
@@ -267,6 +275,47 @@ describe('attaching and verifying the assigned phone', () => {
       expect(error.message).toContain('may not be the assigned phone');
       expect(error.message).toContain('could not detach');
     });
+  });
+});
+
+describe('a phone that is already attached', () => {
+  const ATTACHED = { ...BOUND, ClientIPAddress: '172.26.144.2' };
+
+  it('is left alone while another environment is serving it, and waits for it', async () => {
+    const { world, transport } = setup([ATTACHED]);
+    world.held = true;
+    const error = (await failure(transport.acquire())) as DeviceUnavailableError;
+    expect(error).toBeInstanceOf(DeviceUnavailableError);
+    expect(error).not.toBeInstanceOf(DeviceUnverifiedError);
+    expect(error.action).toMatch(/another susentorno run on this host is serving this phone/i);
+    expect(error.action).toMatch(/stop that run.*Access then returns here by itself/is);
+    expect(world.usb.calls.map((call) => call[0])).not.toContain('detach');
+    expect(world.usb.calls.map((call) => call[0])).not.toContain('attach');
+    expect(world.record).toEqual([]);
+    expect(world.usb.devices[0].ClientIPAddress).toBe('172.26.144.2');
+  });
+
+  it('is detached and attached afresh when no live container holds it', async () => {
+    const { world, transport } = setup([ATTACHED]);
+    await transport.acquire();
+    expect(world.events.slice(0, 2)).toEqual(['detach 2-3', 'attach 2-3']);
+    expect(world.heldChecks).toBe(1);
+  });
+
+  it('is not detached, and is a fault, when Docker cannot say who holds it', async () => {
+    const { world, transport } = setup([ATTACHED]);
+    world.held = new Error('could not look for ADB containers: no daemon');
+    const error = await failure(transport.acquire());
+    expect(error).not.toBeInstanceOf(DeviceUnavailableError);
+    expect(error.message).toContain('no daemon');
+    expect(world.usb.calls.map((call) => call[0])).not.toContain('detach');
+    expect(world.record).toEqual([]);
+  });
+
+  it('is not looked up when it is not attached', async () => {
+    const { world, transport } = setup();
+    await transport.acquire();
+    expect(world.heldChecks).toBe(0);
   });
 });
 
