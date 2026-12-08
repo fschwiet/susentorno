@@ -1,4 +1,5 @@
 import type { Duplex } from 'node:stream';
+import { frameAdbRequest, parseAdbLength } from './adbFraming';
 import { trackAdbDevice, type AdbDeviceState } from './adbDeviceTracker';
 import { requireSerial } from './usbipd';
 
@@ -45,7 +46,7 @@ export function readFirstDeviceState(stream: Duplex, timeoutMs: number): Promise
  */
 export function runShellEcho(stream: Duplex, serial: string, timeoutMs: number): Promise<string> {
   const request = (text: string): void => {
-    stream.write(Buffer.byteLength(text).toString(16).padStart(4, '0') + text);
+    stream.write(frameAdbRequest(text));
   };
   return new Promise((resolve, reject) => {
     requireSerial(serial);
@@ -91,8 +92,8 @@ export function runShellEcho(stream: Duplex, serial: string, timeoutMs: number):
           }
         } else if (status === 'FAIL') {
           if (received.length < 8) return;
-          const length = parseInt(received.toString('latin1', 4, 8), 16);
-          if (Number.isNaN(length))
+          const length = parseAdbLength(received.toString('latin1', 4, 8));
+          if (length === undefined)
             return settle(new Error('the ADB server sent a malformed reply'));
           if (received.length < 8 + length) return;
           const reason = received.toString('utf8', 8, 8 + length);

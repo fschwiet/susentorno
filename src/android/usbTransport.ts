@@ -11,6 +11,7 @@ import { ADB_DEVICE_GROUP_ID, type UsbLinuxSide } from './usbLinux';
 import {
   printable,
   requireSerial,
+  sameSerial,
   UsbipdDeviceAmbiguousError,
   UsbipdDeviceMissingError,
   UsbipdMissingError,
@@ -257,7 +258,3 @@ export async function detachAssignedPhone(usb: Usbipd, serial: string): Promise<
 /** Detaches the assigned phone with this host's usbipd-win. */
 export const detachPhoneOnThisHost = (serial: string): Promise<void> =>
   detachAssignedPhone(createUsbipd(realUsbipdRun), serial);
-
-function sameSerial(a: string | null, b: string): boolean {
-  return a !== null && a.toLowerCase() === b.toLowerCase();
-}

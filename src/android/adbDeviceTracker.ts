@@ -1,4 +1,5 @@
 import type { Duplex } from 'node:stream';
+import { frameAdbRequest, parseAdbLength } from './adbFraming';
 
 /** `not answering` covers everything between the two, such as a device still connecting. */
 export type AdbDeviceState = 'ready' | 'unauthorized' | 'not answering';
@@ -28,16 +29,15 @@ export function trackAdbDevice(
       }
       // Each update is the whole list, after its length as four hex digits.
       while (received.length >= 4) {
-        const prefix = received.slice(0, 4);
-        if (!/^[0-9a-f]{4}$/i.test(prefix)) return void stream.destroy();
-        const end = 4 + parseInt(prefix, 16);
+        const length = parseAdbLength(received.slice(0, 4));
+        if (length === undefined) return void stream.destroy();
+        const end = 4 + length;
         if (received.length < end) return;
         onState(stateOf(received.slice(4, end)));
         received = received.slice(end);
       }
     });
-    const request = 'host:track-devices';
-    stream.write(request.length.toString(16).padStart(4, '0') + request);
+    stream.write(frameAdbRequest('host:track-devices'));
   });
 }
 

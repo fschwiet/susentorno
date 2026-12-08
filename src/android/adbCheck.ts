@@ -356,7 +356,7 @@ function grantProblem(
 ): string | undefined {
   const problems: string[] = [];
   const label = container.device ?? '';
-  if (label.toLowerCase() !== `usb:${serial}`.toLowerCase()) {
+  if (!sameSerial(label.startsWith('usb:') ? label.slice('usb:'.length) : null, serial)) {
     problems.push(`it was started for ${printable(label, 80)}, not usb:${serial}`);
   }
   const nodes = container.grantedNodes;

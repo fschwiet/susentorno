@@ -25,6 +25,7 @@ import {
   findWslNetwork,
   narrowUsbipFirewall,
   requireSerial,
+  sameSerial,
   UsbipdMissingError,
   type Usbipd,
   type WslNetwork,
@@ -152,7 +153,7 @@ async function assignUsbPhone(
     wsl,
     adbProcesses: await findHostAdbProcesses(deps.exec),
   };
-  if (previous !== undefined && previous.toLowerCase() !== serial.toLowerCase()) {
+  if (previous !== undefined && !sameSerial(previous, serial)) {
     try {
       await usb.unbind(previous);
       outcome.previousPhoneUnbound = previous;

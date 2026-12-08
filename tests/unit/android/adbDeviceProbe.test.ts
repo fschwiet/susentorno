@@ -98,6 +98,14 @@ describe('running the fixed shell echo through an ADB server', () => {
     await expect(runShellEcho(stuck.stream, 'SERIAL1', 30)).rejects.toThrow(/did not answer/);
   });
 
+  it.each(['12zz', '-001', '0x10', ' 010'])(
+    'rejects a refusal whose length is %j as malformed',
+    async (length) => {
+      const server = fakeServer(() => `FAIL${length}nope`);
+      await expect(runShellEcho(server.stream, 'SERIAL1', 1000)).rejects.toThrow(/malformed/);
+    },
+  );
+
   it('rejects on a malformed reply, an early close, and a stream error', async () => {
     await expect(runShellEcho(fakeServer(() => 'XXXX').stream, 'SERIAL1', 1000)).rejects.toThrow(
       /malformed/,

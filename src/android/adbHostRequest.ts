@@ -1,4 +1,5 @@
 import type { Duplex } from 'node:stream';
+import { frameAdbRequest, parseAdbLength } from './adbFraming';
 
 /**
  * Sends one `host:` request to an ADB server and returns its reply, for the host's
@@ -18,8 +19,8 @@ export function adbHostRequest(stream: Duplex, request: string, timeoutMs = 5000
     const onData = (chunk: Buffer) => {
       received = Buffer.concat([received, chunk]);
       if (received.length < 8) return;
-      const length = parseInt(received.toString('latin1', 4, 8), 16);
-      if (Number.isNaN(length)) return settle(new Error('the ADB server sent a malformed reply'));
+      const length = parseAdbLength(received.toString('latin1', 4, 8));
+      if (length === undefined) return settle(new Error('the ADB server sent a malformed reply'));
       if (received.length < 8 + length) return;
       const body = received.toString('utf8', 8, 8 + length);
       const ok = received.toString('latin1', 0, 4) === 'OKAY';
@@ -33,6 +34,6 @@ export function adbHostRequest(stream: Duplex, request: string, timeoutMs = 5000
     stream.on('error', settle);
     stream.on('close', () => settle(new Error('the ADB server closed the connection')));
     stream.on('data', onData);
-    stream.write(Buffer.byteLength(request).toString(16).padStart(4, '0') + request);
+    stream.write(frameAdbRequest(request));
   });
 }
