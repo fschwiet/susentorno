@@ -22,6 +22,8 @@ function fakeDocker(containers: Record<string, Record<string, string>>) {
     left: () => [...left.keys()],
     /** The device nodes each container was granted. */
     devices: {} as Record<string, string[]>,
+    /** Further HostConfig fields as docker inspect reports them, by container. */
+    hostConfig: {} as Record<string, Record<string, unknown>>,
     /** Replaces the answer to one subcommand. */
     answers: {} as Record<string, (args: string[]) => DockerResult>,
     async docker(args: string[]): Promise<DockerResult> {
@@ -37,7 +39,10 @@ function fakeDocker(containers: Record<string, Record<string, string>>) {
           found.map((id) => ({
             Id: id,
             Config: { Labels: left.get(id) },
-            HostConfig: { Devices: (fake.devices[id] ?? []).map((node) => ({ PathOnHost: node })) },
+            HostConfig: {
+              Devices: (fake.devices[id] ?? []).map((node) => ({ PathOnHost: node })),
+              ...fake.hostConfig[id],
+            },
           })),
         );
         return found.length === args.length - 1
@@ -162,8 +167,29 @@ describe('finding the ADB containers of an environment', () => {
     const fake = fakeDocker({ phone: adbContainerLabels(HERE, 'test', PHONE) });
     fake.devices.phone = ['/dev/bus/usb/001/004'];
     expect(await findAdbContainers(HERE, 'test', fake.docker)).toEqual([
-      { id: 'phone', device: 'usb:SERIAL1', grantedNodes: ['/dev/bus/usb/001/004'] },
+      {
+        id: 'phone',
+        device: 'usb:SERIAL1',
+        grantedNodes: ['/dev/bus/usb/001/004'],
+        otherDeviceAccess: { privileged: false, groupAdd: [], cgroupRules: [], deviceRequests: 0 },
+      },
     ]);
+  });
+
+  it('reports the rest of the access to devices as docker describes it', async () => {
+    const fake = fakeDocker({ phone: adbContainerLabels(HERE, 'test', PHONE) });
+    fake.hostConfig.phone = {
+      Privileged: true,
+      GroupAdd: ['20777'],
+      DeviceCgroupRules: ['c 189:* rwm'],
+      DeviceRequests: [{ Driver: 'nvidia' }],
+    };
+    expect((await findAdbContainers(HERE, 'test', fake.docker))[0].otherDeviceAccess).toEqual({
+      privileged: true,
+      groupAdd: ['20777'],
+      cgroupRules: ['c 189:* rwm'],
+      deviceRequests: 1,
+    });
   });
 
   it('reports none granted for a container with no device', async () => {

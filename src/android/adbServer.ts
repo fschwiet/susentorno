@@ -17,7 +17,7 @@ import { realDockerCli, type DockerCli } from './dockerCli';
 
 const CONTAINER_USER = '65532:65532';
 const CONTAINER_KEY_DIR = '/home/nonroot/.android';
-const SERVER_RELAY = ['/nodejs/bin/node', '/opt/susentorno/serverRelay.mjs'];
+export const SERVER_RELAY = ['/nodejs/bin/node', '/opt/susentorno/serverRelay.mjs'];
 
 const READY_DEADLINE_MS = 20_000;
 const READY_RETRY_MS = 250;

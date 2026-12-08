@@ -31,6 +31,16 @@ export interface FoundAdbContainer {
   device: string;
   /** The device nodes the container was granted: one for a USB phone, none for an emulator. */
   grantedNodes: string[];
+  /** Whatever else would let the container reach a device, as docker inspect reports it. */
+  otherDeviceAccess: {
+    privileged: boolean;
+    /** The supplementary groups the container joins; the dedicated device group is one of them. */
+    groupAdd: string[];
+    /** Raw device cgroup rules, which allow access to devices with no `--device`. */
+    cgroupRules: string[];
+    /** Device requests, such as a GPU. */
+    deviceRequests: number;
+  };
 }
 
 /** The ADB containers of this environment and isolation name, running or not, and no others. */
@@ -55,7 +65,13 @@ export async function findAdbContainers(
   const containers = JSON.parse(inspected.stdout) as {
     Id: string;
     Config: { Labels: Record<string, string> | null };
-    HostConfig?: { Devices?: { PathOnHost: string }[] | null };
+    HostConfig?: {
+      Devices?: { PathOnHost: string }[] | null;
+      Privileged?: boolean;
+      GroupAdd?: string[] | null;
+      DeviceCgroupRules?: string[] | null;
+      DeviceRequests?: unknown[] | null;
+    };
   }[];
 
   const environment = normalizePath(dirname(paths.root));
@@ -68,7 +84,15 @@ export async function findAdbContainers(
       // Windows ignores the case of everything an isolation name selects.
       labels[ISOLATION_LABEL]?.toLowerCase() === isolation;
     const grantedNodes = (HostConfig?.Devices ?? []).map((device) => device.PathOnHost);
-    return own ? [{ id: Id, device: labels[ADB_DEVICE_LABEL], grantedNodes }] : [];
+    const otherDeviceAccess = {
+      privileged: HostConfig?.Privileged === true,
+      groupAdd: (HostConfig?.GroupAdd ?? []).map(String),
+      cgroupRules: HostConfig?.DeviceCgroupRules ?? [],
+      deviceRequests: HostConfig?.DeviceRequests?.length ?? 0,
+    };
+    return own
+      ? [{ id: Id, device: labels[ADB_DEVICE_LABEL], grantedNodes, otherDeviceAccess }]
+      : [];
   });
 }
 

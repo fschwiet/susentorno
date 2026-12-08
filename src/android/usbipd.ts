@@ -355,7 +355,7 @@ export function requireSerial(serial: string): void {
   }
 }
 
-function sameSerial(a: string | null, b: string | null): boolean {
+export function sameSerial(a: string | null, b: string | null): boolean {
   return a !== null && b !== null && a.toLowerCase() === b.toLowerCase();
 }
 

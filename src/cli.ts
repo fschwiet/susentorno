@@ -11,6 +11,7 @@ import { registerSetupGuestUnix } from './commands/setupGuestUnix';
 import { registerSetupGuestWindows } from './commands/setupGuestWindows';
 import { registerCreateHostNetwork } from './commands/createHostNetwork';
 import { registerDeleteHostNetwork } from './commands/deleteHostNetwork';
+import { registerAndroidCheck } from './commands/androidCheck';
 import { registerAndroidSetup } from './commands/androidSetup';
 import { registerAndroidSetupGuest } from './commands/androidSetupGuest';
 
@@ -33,5 +34,6 @@ registerCreateHostNetwork(program);
 registerDeleteHostNetwork(program);
 registerAndroidSetup(program);
 registerAndroidSetupGuest(program);
+registerAndroidCheck(program);
 
 await program.parseAsync();
