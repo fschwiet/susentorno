@@ -158,8 +158,14 @@ async function createTransport(
   {
     exec,
     usb,
+    docker,
     interfaces,
-  }: { exec: PowerShellExec; usb: Usbipd; interfaces: AdbOptInDeps['interfaces'] },
+  }: {
+    exec: PowerShellExec;
+    usb: Usbipd;
+    docker: DockerCli;
+    interfaces: AdbOptInDeps['interfaces'];
+  },
   setup: string,
 ): Promise<DeviceTransport> {
   if (device.kind === 'emulator') return createEmulatorTransport(device);
