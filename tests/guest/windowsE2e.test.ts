@@ -409,7 +409,7 @@ describe('setup-guest-windows against a disposable Windows 11 guest', () => {
   describe('the network boundary behaves', () => {
     it('allows an allow-listed :80 host', async () => {
       const stdout = await capture(
-        "& curl.exe -s -o NUL -w '%{http_code}' --max-time 20 http://archive.ubuntu.com/",
+        "& curl.exe -s -o NUL -w '%{http_code}' --max-time 20 http://archive.ubuntu.com/ubuntu/dists/noble/InRelease",
       );
       expect(Number(stdout.trim())).toBeLessThan(400);
     });
