@@ -11,6 +11,7 @@ susentorno sets up isolated environments for coding agents. A Windows and/or Lin
 - The `claude` CLI installed and logged in (so `~/.claude/.credentials.json` exists).
 - The `codex` CLI installed and logged in (so `~/.codex/auth.json` exists).
 - The host firewall's ports 80 and 443 for the VM's Internal-switch adapter, opened via [setup-machine.md](setup-machine.md). Running on other platforms may work but is untested; you would need those same ports reachable from the host to the VM.
+- Only for [Android phone access](setup-android.md) from a Windows guest: **`usbipd-win`** and WSL 2 in NAT networking mode. Nothing else needs them.
 
 ## Network Topology
 
@@ -35,6 +36,8 @@ Setup is split across three docs, done in order:
 1. [setup-machine.md](setup-machine.md) — one-time per Windows host: the Internal virtual switch and host IP, and the host firewall.
 2. [setup-environment.md](setup-environment.md) — one-time per environment: `susentorno init` and the rest of the proxy setup, plus the environment's share account and SMB shares.
 3. [setup-guest.md](setup-guest.md) — one-time per guest VM: creating the VM under Hyper-V and running its one-command setup (`setup-guest-unix` or `setup-guest-windows`), for either an Ubuntu or a Windows guest.
+
+Optionally, [setup-android.md](setup-android.md) lets an isolated Windows guest use one USB phone plugged into the host with `adb.exe`: assigning the phone, using it, recovering, and retiring it.
 
 Once set up, see [diagnostics.md](diagnostics.md) to verify the environment and guest, and to interpret the proxy's live traffic log.
 

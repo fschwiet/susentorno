@@ -1,0 +1,276 @@
+# Android phone access (ADB)
+
+An optional feature for Windows guests. One USB phone, plugged into the host, can be used from an isolated Windows guest with the native `adb.exe`: discover it, run shell commands, read logcat, install an APK that exists only in the guest, and push and pull files. This doc takes you from a phone in your hand to the first `adb` command in the guest, then covers recovery and retirement.
+
+Complete [setup-machine.md](setup-machine.md), [setup-environment.md](setup-environment.md) and the Windows part of [setup-guest.md](setup-guest.md#windows-guest) first. You can add a phone to an environment and guest that are already working.
+
+<!-- physical-host-notice:start -->
+
+> **Not verified on a physical host.** The USB part of this feature has been built and tested with fakes and a simulated device, never with a real phone and `usbipd-win` on a supported host. Treat every step involving the phone as untried, and expect this guide to be wrong in places. Where it describes what a real phone does, it describes what the code is written to do.
+
+<!-- physical-host-notice:end -->
+
+## How it works, and what it grants
+
+`run-hosting` can run an **ADB service** for one **assigned phone**. The ADB server runs in a dedicated Docker container on the host with no network. The guest reaches it through an SSH tunnel to a listener inside `run-hosting`, on the Internal-switch host address, port `15022`. The tunnel can reach that server and nothing else. The reasoning is in [ADR 0034](docs/adr/0034-adb-through-a-dedicated-ssh-listener.md), and the terms are in [CONTEXT.md](CONTEXT.md#android-access).
+
+Three things to understand before you start:
+
+- **ADB is off unless you ask for it, every time.** Each `run-hosting` start has ADB off. You opt in with `--android` and confirm the phone is offline. Stopping `run-hosting` closes everything. The assignment and its keys are kept for the next run.
+- **Every guest on the selected Internal switch can use the phone.** Anyone in such a guest who holds the guest's tunnel key can run commands on the phone. Guests on other host networks (other `--isolation-name` values) and other host interfaces cannot. To give the phone to one guest only, give that guest its own isolation name. See [Limiting access to one guest](#limiting-access-to-one-guest).
+- **The phone's own network is outside network policy.** A guest can run commands on the phone, so a phone with Wi-Fi or mobile data is a route around the proxy stack that susentorno can neither enforce against nor see. That is why you take it offline, confirm it at every opt-in, keep it offline, and unplug it if it reconnects. Use a dedicated test phone, not your personal one.
+
+## Prerequisites
+
+This is the only part of susentorno that needs these, so they are not in the [host prerequisites](README.md#host-prerequisites).
+
+- **`usbipd-win`** on the host, which shares the phone's USB connection with WSL 2. `android-setup` reports it if it is missing and suggests `winget install --exact dorssel.usbipd-win` from an elevated terminal. The release this feature was studied against is 5.3.0.
+- **WSL 2 in NAT networking mode, running.** Docker Desktop's WSL 2 backend (already required) starts it. **Mirrored networking is refused**, because USB/IP can only be limited to the WSL path with NAT. `android-setup` says `mirrored networking is not supported`.
+- **Docker running on the host**, and a host connection to `dl.google.com` and `gcr.io`: `android-setup` downloads Google's Android SDK Platform-Tools, checks them against pinned digests, and builds the ADB image locally. It prints the Android SDK license link (<https://developer.android.com/studio/terms>) first. Nothing is downloaded by the container or the guest.
+- **The environment and host network** from the earlier setup docs, in the directory you run the commands from (the one containing `.susentorno`).
+- **A Windows guest** that has the **Windows OpenSSH client** (the optional Windows feature, `ssh.exe`). An isolated guest cannot download it. Provisioning fails with the fix if it is missing. Linux guests are not supported.
+- **An Android phone** you can dedicate to this, with a USB cable.
+
+Commands take `--isolation-name <name>` to select a host network created with `create-host-network --isolation-name <name>`. Omit it for the default `susentorno-internal` network. Use the same value for every command below, and add it to the examples.
+
+## Set up a phone
+
+Do these in order. The order matters.
+
+### 1. Enable USB debugging on the phone
+
+Turn on Developer options, then **USB debugging** (Settings, usually under System or About phone). Do this **before** `android-setup`. Enabling USB debugging, or changing the phone's USB mode, can make it re-enumerate as a different USB device. `android-setup` binds the device it sees now, so if it changes later, the bind no longer matches. Windows may also show the phone under another serial, or none, until USB debugging is on, and `android-setup` can only assign a phone with a real serial.
+
+If you change this later, rerun `android-setup` (see [Recovery](#recovery)).
+
+### 2. Take the phone offline
+
+Turn off Wi-Fi and mobile data (airplane mode with Wi-Fi left off is the usual way; removing the SIM is stricter). The phone must stay offline while ADB is enabled. susentorno cannot check or enforce this, and it will ask you to confirm it in step 5.
+
+### 3. Plug the phone in, and unlock it
+
+Plug it into the host and unlock the screen. Do not change the phone's USB mode afterwards: like enabling USB debugging, it can make the phone appear as a different USB device.
+
+### 4. Assign the phone with `android-setup`
+
+In an **Administrator** PowerShell on the host, from the environment directory:
+
+```powershell
+susentorno android-setup
+```
+
+It lists the connected USB devices that can be assigned and asks for a number:
+
+```text
+android-setup: connected USB devices that can be assigned:
+  1) <description> (<vid:pid>) serial <serial>, bus <bus id>
+Number of the phone to assign [1-1]
+```
+
+To skip the question (for a script, or when there is no terminal), pass the serial the list shows: `susentorno android-setup --serial <usb-serial>`. A serial that is missing, shared by two devices, or contains anything beyond letters, digits, dots, hyphens and underscores is refused. Plugging in a second phone does not make it available to the guest. Only the serial you choose is.
+
+What it does, in order, changing nothing until everything that can refuse has been checked: confirms `usbipd-win`, the WSL network and the one connected phone with that serial; downloads and verifies the Platform-Tools and builds the ADB image; binds the phone with `usbipd-win` (this needs the elevation); limits the `usbipd-win` firewall rule to the WSL network and reads the effective rules back to confirm it; saves the assignment with its keys; and opens the host firewall for the ADB service on the Internal switch. You should end with:
+
+```text
+android-setup: assigned USB phone <serial> and created its keys.
+  The host firewall admits guests to <internal switch host address>:15022.
+  usbipd-win: bound: bus <bus id>. USB/IP (TCP 3240) is limited to <WSL adapter> (<address>), and the effective firewall rules were read back to confirm it.
+```
+
+`android-setup` creates the assignment, a dedicated ADB key (the one you approve on the phone, kept apart from your own computer's), an SSH host key and the guest's tunnel key, all under `.susentorno/android`. That folder is outside every VM share and every folder the proxy mounts, and the environment's ignore file keeps it out of source control.
+
+If it warns that `adb.exe` is running on the host, close it with `adb kill-server`. A host ADB server, Android Studio or a phone manager can hold the phone so it cannot be attached to WSL.
+
+Rerunning it for the same phone is safe: it repairs the bind and firewall rules and keeps every key, so you need not approve the phone or provision guests again. Assigning a **different** phone replaces the assignment and every key, unbinds the old phone, and means guests must be provisioned again.
+
+### 5. Start hosting with ADB enabled
+
+In the environment directory on the host (a normal terminal is enough):
+
+```powershell
+susentorno run-hosting --android
+```
+
+`run-hosting` checks the setup before it starts anything, then asks you to confirm:
+
+```text
+Guests will be able to run commands on the USB phone <serial>, and its own network is outside network policy. Is it offline, with Wi-Fi and mobile data off, and will it stay offline for this run? [y/N]
+```
+
+Answer `y` only if it is true. Any other answer stops hosting from starting. To start from a script, pass `--android-phone-offline` as well; with no terminal and no flag, startup fails. `--android` cannot be combined with `--no-forward`, and `--android-phone-offline` does nothing without `--android`.
+
+Once the listener is up you see `run-hosting: ADB service listening on <address>:15022`. The service then attaches the phone to WSL, checks it is the assigned phone, and reports its state, one line per change, starting with `run-hosting: ADB `. Repeats are not printed. Depending on the phone's state you see some of these:
+
+```text
+run-hosting: ADB waiting for phone (USB phone <serial>): <reason>. Reconnect it, and unlock it if needed. Access then returns by itself.
+run-hosting: ADB awaiting authorization (USB phone <serial>). Unlock it and approve the ADB key.
+run-hosting: ADB ready (USB phone <serial>). Guests on this Internal switch can use it. To end access, disconnect it or stop run-hosting.
+```
+
+The ADB service starts in the background, so a slow or missing phone never delays the proxy stack, and an ADB problem never stops it. A configuration problem, though, stops hosting from starting. See [Hosting refuses to start](#hosting-refuses-to-start).
+
+### 6. Approve the key on the phone
+
+While the line says `awaiting authorization`, unlock the phone and approve the "Allow USB debugging?" prompt. If Android offers to always allow this computer, accepting it spares you the prompt after each reattachment. The key being approved is susentorno's dedicated one, not your own computer's. The line changes to `ready`.
+
+Hosting may stay in `awaiting authorization` until you do. You can provision the guest in the meantime.
+
+### 7. Provision the guest
+
+The guest needs the pinned `adb.exe`, a launcher, the tunnel key, the host's pinned SSH key and the endpoint settings. They live in `%LOCALAPPDATA%\susentorno-adb` of the guest user account. Provisioning does not need the phone to be connected or approved, and the key never appears in a command line, a log, or a VM share. Pick one.
+
+- **A new guest, or one you are replaying.** `susentorno setup-guest-windows` provisions ADB in its phase G14 when the environment has an assignment for the isolation name. See [setup-guest.md](setup-guest.md#what-the-command-does). It does not need ADB to be enabled in that run. If `run-hosting --android` is not serving, G14 says so and names the command.
+- **A guest that is already isolated.** In an **Administrator** PowerShell on the host, with `run-hosting --android` running for the same environment and isolation name:
+
+  ```powershell
+  susentorno android-setup-guest
+  ```
+
+  It asks for the Hyper-V VM name and the guest user account's name and password (masked). `--vm-name <name>` and `--guest-username <user>` skip the first two prompts. There is no password option. Before asking for the password it checks elevation, the environment, the assignment, that the ADB service is answering with this environment's keys, and that the VM is running with its single adapter on the selected Internal switch. It never moves, starts or stops the VM. It is safe to rerun, and files that already match are not sent again. It ends with the path of the launcher:
+
+  ```text
+  android-setup-guest: VM '<name>' is ready to use ADB. In the guest, run:
+    C:\Users\<account>\AppData\Local\susentorno-adb\connect.cmd
+    It opens the tunnel and prints the adb.exe command to use.
+  ```
+
+### 8. Run the launcher in the guest
+
+In a terminal in the guest, as the guest user account:
+
+```powershell
+& "$env:LOCALAPPDATA\susentorno-adb\connect.cmd"
+```
+
+It opens the SSH tunnel in the background (or reuses a healthy one) and prints one line, the full `adb.exe` command to use:
+
+```text
+C:\Users\<account>\AppData\Local\susentorno-adb\platform-tools\adb.exe -H 127.0.0.1 -P 15037
+```
+
+Put that command in front of any `adb` subcommand:
+
+```powershell
+C:\Users\<account>\AppData\Local\susentorno-adb\platform-tools\adb.exe -H 127.0.0.1 -P 15037 devices
+```
+
+You should see exactly one device, the assigned phone, as `device`. If it says `unauthorized`, go back to step 6. Then `shell`, `logcat`, `install`, `push` and `pull` work as usual.
+
+- Use the printed full path. The launcher does not change `PATH`, because a different `adb` version on the guest could reject the server's version and kill it.
+- Use `127.0.0.1` literally. ADB treats `localhost` as local and may start a server there.
+- With the tunnel down, the printed command fails and starts no server. If the path contains a space the launcher quotes it, and in PowerShell you also put `& ` in front.
+- After a guest restart, run the launcher again. No host action is needed.
+- A guest's own ADB server on port `5037`, such as one for a guest-local emulator, is left alone.
+- An established session survives an ordinary screen lock.
+
+## Checking the chain from the host: `android-check`
+
+When something is wrong, or to gather evidence after the phone is working, run this on the host, from the environment directory, while `run-hosting --android` is running. It needs no elevation and changes nothing:
+
+```powershell
+susentorno android-check
+```
+
+It checks Windows USB visibility, attachment to WSL, the current device node, that the ADB container holds exactly that node, the ADB authorization state, and a bounded `shell echo`. Each line is `PASS`, `FAIL` (it observed a mismatch) or `INCONCLUSIVE` (something it needed could not be observed), then an overall `Result:`. Only `PASS` exits zero.
+
+```text
+android-check: USB phone <serial> on the default host network
+PASS         Container grant: the container holds only /dev/bus/usb/001/005, with group 20777 and no other device access
+FAIL         ADB authorization: awaiting authorization: the phone has not approved this ADB key. Unlock the phone and approve it.
+INCONCLUSIVE Shell echo: not checked: ADB authorization was FAIL
+Result: FAIL
+```
+
+(This sample is trimmed to show the format. A full report has one line for each precondition and each check.)
+
+- A check runs only if every earlier one passed. Later ones then read `not checked: <earlier check> was <result>`, so fix the first non-`PASS` line first.
+- `INCONCLUSIVE` is not `FAIL`. It means the check could not tell, for example because `usbipd-win` is missing, Docker could not be read, or the phone was still connecting. Rerun after a few seconds.
+- A phone that has not been approved yet is a `FAIL` at `ADB authorization`, not a fault in the chain.
+- If no ADB service answers, the first line says to start `run-hosting --android` and rerun.
+- `android-check` observes the host side only. Whether the guest sees the phone is the `devices` command in step 8.
+
+## Limiting access to one guest
+
+Everything above applies to every guest on the Internal switch of the isolation name you chose, and susentorno has no per-guest rule inside one switch. To give the phone to one guest, make that guest the only one on its own host network:
+
+1. `susentorno create-host-network --isolation-name <name>` (see [setup-machine.md](setup-machine.md)).
+2. Create the guest and run `setup-guest-windows --isolation-name <name>` for it.
+3. Pass the same `--isolation-name <name>` to `android-setup`, `run-hosting --android`, `android-setup-guest`, and `android-check`.
+
+The assignment belongs to one environment and one isolation name, and the tunnel key is scoped to it. The host refuses guests on other isolation names and other host interfaces. If a second environment has also saved the same phone, only one `run-hosting` can hold the gateway ports and USB/IP attaches a phone to one client, so only one of them can use it at a time.
+
+## Limits
+
+- **Not supported:** `adb forward` and `adb reverse` (guest services that depend on them), tools that need the assigned phone on the default ADB port `5037`, USB passthrough into the guest, `fastboot` and bootloader flashing, Linux guests, more than one phone per assignment, wireless debugging, and per-guest authorization inside one Internal switch. A guest can use up the service's restarts with `adb kill-server`, which ends ADB access for that Internal switch and nothing else (see `service stopped` below).
+- **Mirrored WSL networking is refused.** Use NAT.
+- **After updating or switching susentorno, rerun `android-setup`.** The ADB image's name depends on the susentorno version and the pinned Platform-Tools, so a different build does not find the earlier image. Rerunning for the same phone keeps its keys and builds the new image. If the pinned Platform-Tools changed, also rerun `android-setup-guest` or replay guest setup to refresh the guest's `adb.exe`. Matching files are skipped.
+- **A `usbipd-win` upgrade or reinstall can widen its firewall rule again.** `android-setup` narrows it to the WSL network, and every `run-hosting --android` checks again and refuses to start if it is wider. Rerun `android-setup`. If the WSL network's address changes, the same check applies.
+- **Other Windows programs can hold the phone.** A running host `adb.exe` server, Android Studio, or a phone manager can have the phone open, and then it cannot be attached to WSL. Close them, or run `adb kill-server` on the host. `usbipd-win` does not take the phone from Windows when it is bound, so the failure is expected at the attach, in `run-hosting`'s output.
+- **While the phone is attached, Windows cannot use it.** The ADB service attaches it to WSL for the whole enabled run. File transfer, Android Studio and a host `adb` will not see it until the run stops or you unplug it, when it is detached.
+- **The phone must have a real USB serial** to be assigned, and a serial that matches on the Windows and Linux sides to be served.
+- **Only one environment runs at a time.** Starting any environment replaces whichever proxy was running (see the [README](README.md#network-topology)).
+- A `run-hosting` that is killed rather than stopped leaves its ADB container behind. The next `run-hosting` for the same environment and isolation name, with or without `--android`, removes it and detaches the phone.
+- `android-setup` also has an `--emulator-endpoint` option. It exists for susentorno's own tests and is not covered here.
+
+## Recovery
+
+Each row gives where you see the message, what it says, and what to do. Quoted text is what the commands print. `<...>` is filled in.
+
+| Where | What it says | What to do |
+| --- | --- | --- |
+| Guest launcher | `cannot reach the ADB service at <address>:15022 (...)` | On the host, check that `susentorno run-hosting --android` is running for this guest's environment and isolation name, then rerun the launcher. |
+| Guest launcher | `port 15037 on 127.0.0.1 is in use by another process (<name>, process ID <n>). Free the port, then rerun the launcher.` (or `... is in use or reserved. Free it, then rerun the launcher.`) | Stop the process that holds the port, or free it, then rerun the launcher. |
+| Guest launcher | `the ADB service at <address> does not match this guest's keys` | On the host run `susentorno android-setup-guest` for this VM, then rerun the launcher. This is what a replaced assignment, or hosting for another environment, looks like. |
+| Guest launcher | `the tunnel is open, but the host is not serving a device right now. The output of run-hosting on the host says why.` | Read the `ADB` lines in the `run-hosting` terminal and act on them as below. |
+| Guest launcher | `the Windows OpenSSH client is missing` | Add the Windows OpenSSH client to the guest, then rerun. |
+| `run-hosting` | `ADB waiting for phone (USB phone <serial>): <reason>. Reconnect it, and unlock it if needed. Access then returns by itself.` | Plug the assigned phone in and unlock it. Hosting looks for it every few seconds and restores access in the same run, so you do not restart anything. Some reasons end in `then rerun` (for example `no connected USB device has the serial`). In a run that is already up, read that as "reconnect it". |
+| `run-hosting` | `ADB waiting for phone ...: the phone is connected but not shared over USB/IP. Enabling USB debugging or changing the USB mode can do that. Rerun 'susentorno android-setup' to share it again` | In an elevated host terminal run `susentorno android-setup` (with the same `--isolation-name`). It keeps the keys. Hosting finds the phone again by itself. |
+| `run-hosting` | `ADB phone unverified (USB phone <serial>): <reason>. Reconnect the assigned phone, and unlock it if needed. Access then returns by itself.` | Hosting could not show that what is plugged in is the assigned phone, for example two devices have the serial, or the device that appeared is another serial, or it moved while being prepared. It attaches nothing until it can. Unplug other phones and reconnect the assigned one. |
+| `run-hosting` | `ADB awaiting authorization (USB phone <serial>). Unlock it and approve the ADB key.` In the guest, `adb devices` shows `unauthorized`. | Unlock the phone and approve the prompt, then run `devices` again. |
+| `run-hosting` | `ADB service failed, retrying (USB phone <serial>): <reason>. No action is needed yet. The proxy stack is not affected.` | Wait. It restarts up to five times, waiting 1, 5, 15, 30 and then 60 seconds. A phone that is missing or unapproved never uses these. If the same reason keeps coming back, fix it now rather than waiting for `service stopped`. |
+| `run-hosting` | `ADB service stopped (USB phone <serial>): <reason>. Fix this, then restart run-hosting with --android. The proxy stack is not affected.` | Retries are used up, and ADB stays off until you restart. Read the reason, fix it, then stop and start `run-hosting --android`. The reason is the only hint to the failing part (the ADB server, Docker, `usbipd-win`, or the phone's attachment). The count of restarts resets after the phone has stayed `ready` for 5 minutes without a break. |
+| `run-hosting` | `the ADB image susentorno-adb:<version> is not available. Check that Docker is running, then rerun 'susentorno android-setup'.` (inside a `failed, retrying` or `stopped` line) | Start Docker, or after a susentorno update rerun `susentorno android-setup` with your `--isolation-name`, then restart `run-hosting --android`. |
+| `run-hosting` | `usbipd could not attach bus ID <id> (exit <n>): <text>. If another Windows program has the phone open ... close it.` (inside a `failed, retrying` line) | Close the other program: a host `adb.exe` server (`adb kill-server`), Android Studio, a phone manager. |
+
+### Hosting refuses to start
+
+These stop `run-hosting --android` before anything starts, each naming the fix. Plain `run-hosting` is not affected.
+
+| It says | What to do |
+| --- | --- |
+| `--android needs an assigned device, and none is saved for this host network. Run 'susentorno android-setup' first.` | Run `android-setup` in the environment directory, with the same `--isolation-name`. |
+| `usbipd-win is not installed.` | Install it, as an administrator, then run `android-setup`. |
+| `USB/IP is not confirmed to be limited to the WSL network (<detail>). Rerun 'susentorno android-setup' to narrow it, or remove the wider rules in Windows Firewall.` | Rerun `android-setup`. A `usbipd-win` upgrade is the usual cause. |
+| `the firewall rule '<name>' is missing` (or `is not limited to guests reaching <address> on this host network`, or `could not be checked`). `Rerun 'susentorno android-setup' to repair it.` | Rerun `android-setup`. Recreating the host network (`delete-host-network`) removes the rule, so rerun it afterwards too. |
+| `--android needs confirmation that the USB phone <serial> is offline, and there is no terminal to ask at. Take it offline, then pass --android-phone-offline.` | Take it offline, then add `--android-phone-offline`. |
+| `not confirmed that the USB phone <serial> is offline. Take it offline, then start again, or start without --android.` | Take it offline and start again. |
+| `--android cannot be combined with --no-forward ...` | Drop one of them. |
+| `the saved assignment at <file> is damaged. Run 'susentorno android-setup --clear', then assign the device again.` | Do as it says. `setup-guest-windows` also refuses a damaged assignment, before asking for a password. |
+
+## Retire a phone
+
+To stop using a phone for good, or to hand it back. Do these in order.
+
+1. **Unplug the phone.** This cuts access at once. An enabled run could otherwise reattach the same verified phone.
+2. **Stop `run-hosting`** (Ctrl-C in its terminal) and confirm it has exited. Stopping hosting closes active forwards and the listener, removes the ADB container and releases the USB attachment. If it is slow to stop, keep the phone unplugged.
+3. **Clear the assignment.** In an **Administrator** PowerShell in the environment directory, with the same `--isolation-name`:
+
+   ```powershell
+   susentorno android-setup --clear
+   ```
+
+   This removes the saved assignment and its keys, the ADB firewall rule, and the `usbipd-win` bind. It works with the phone unplugged. It says `cleared the assignment and its keys.` and, if the phone had a bind, that it removed it.
+
+   **It tells you about the endpoint only when it is not down.** If it prints `the ADB endpoint on port 15022 is still listening.` (or `could not confirm that the ADB endpoint on port 15022 is down.`) followed by `Keep the phone unplugged until it is down: stop run-hosting, then rerun 'android-setup --clear' to check.`, do that. If it prints nothing about the endpoint, it found it down.
+
+4. **Replay guest setup**, so the guest drops its ADB files. Run `susentorno setup-guest-windows` again for each guest you provisioned. With no assignment for the isolation name, its phase G14 closes the tunnel and removes `%LOCALAPPDATA%\susentorno-adb`, including the tunnel key, and says so if it removed anything. This is the full replay described in [setup-guest.md](setup-guest.md#rerunning-is-a-replay), not a quick command. Nothing on the host accepts the old key once the assignment is cleared.
+5. **Optionally, on the phone: Revoke USB debugging authorizations** (Developer options). This removes the trust the phone gave the dedicated ADB key. **It also removes the trust the phone gave every other computer you have approved**, such as your own development machine, which will then prompt again. The host's dedicated key is deleted by `--clear` anyway, so this is only worth doing if you want the phone to forget its approvals. Turning USB debugging off is the other option.
+
+Clearing the assignment does not end an enabled run, and a run that is still up still serves the old assignment. That is why steps 1 and 2 come first.
+
+## What is on the host
+
+- `.susentorno/android`: the assignment and its keys, per isolation name. Outside every VM share.
+- The Platform-Tools archives, cached under the home directory, and the `susentorno-adb:<version>` Docker image built from them.
+- A Windows Firewall rule for `15022`, scoped to the Internal-switch interface, its host address, the port and the dedicated `node.exe` copy, created by `android-setup` and removed by `--clear` or `delete-host-network`. The narrowed `usbipd-win` rule for TCP `3240`, which `--clear` leaves narrowed.
+- While enabled: the ADB container, the SSH listener on `<Internal-switch host address>:15022`, and the phone's attachment to WSL. Nothing listens on `15022` in a run without `--android`.
