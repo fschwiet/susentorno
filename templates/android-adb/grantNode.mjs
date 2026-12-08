@@ -8,23 +8,39 @@
 // never open through any group. The path argument is for tests.
 import { chmodSync, chownSync, lstatSync } from 'node:fs';
 import process from 'node:process';
+import { pathToFileURL } from 'node:url';
 
 const USB_DEVICE_MAJOR = 189;
-const [gid, path = '/dev/susentorno-usb-node'] = process.argv.slice(2);
+const DEFAULT_PATH = '/dev/susentorno-usb-node';
 
-const fail = (message) => {
-  process.stderr.write(`grant USB node: ${message}\n`);
-  process.exit(1);
-};
+/** Why the node was not changed. */
+export class GrantError extends Error {}
 
-if (!/^[1-9][0-9]{0,8}$/.test(gid ?? '')) fail('usage: grantNode.mjs <group id>');
-const before = lstatSync(path);
-// Never change anything but a USB device node, whatever was mounted here.
-if (!before.isCharacterDevice() || (before.rdev >> 8) % 4096 !== USB_DEVICE_MAJOR) {
-  fail('the mounted path is not a USB device node');
+/**
+ * Changes the node and returns once the change is confirmed. `fs` is the file system,
+ * so that a test can offer a device node that a plain directory cannot be.
+ */
+export function grantNode(gid, path = DEFAULT_PATH, fs = { lstatSync, chownSync, chmodSync }) {
+  if (!/^[1-9][0-9]{0,8}$/.test(gid ?? '')) throw new GrantError('usage: grantNode.mjs <group id>');
+  const before = fs.lstatSync(path);
+  // Never change anything but a USB device node, whatever was mounted here.
+  if (!before.isCharacterDevice() || (before.rdev >> 8) % 4096 !== USB_DEVICE_MAJOR) {
+    throw new GrantError('the mounted path is not a USB device node');
+  }
+  fs.chownSync(path, before.uid, Number(gid));
+  fs.chmodSync(path, 0o660);
+  const after = fs.lstatSync(path);
+  if (after.gid !== Number(gid) || (after.mode & 0o7777) !== 0o660) {
+    throw new GrantError('the change did not take');
+  }
 }
-chownSync(path, before.uid, Number(gid));
-chmodSync(path, 0o660);
-const after = lstatSync(path);
-if (after.gid !== Number(gid) || (after.mode & 0o7777) !== 0o660) fail('the change did not take');
-process.stdout.write('granted\n');
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    grantNode(...process.argv.slice(2, 4));
+    process.stdout.write('granted\n');
+  } catch (error) {
+    process.stderr.write(`grant USB node: ${error.message}\n`);
+    process.exit(1);
+  }
+}

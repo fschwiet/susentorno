@@ -1,16 +1,18 @@
-import { spawn } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { execa } from 'execa';
+import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { templatesDir } from '../../../src/templates';
+import { grantNode, GrantError } from '../../../templates/android-adb/grantNode.mjs';
+import { listUsbDevices } from '../../../templates/android-adb/usbSysfs.mjs';
+import { parseWatchArguments, watchDevice } from '../../../templates/android-adb/usbWatch.mjs';
 
 /*
- * The fixed programs that run in the ADB image against the kernel's USB device list, here
- * against a directory tree laid out as /sys/bus/usb/devices and /dev/bus/usb are.
+ * The fixed programs that run in the ADB image, which read the kernel's USB device list,
+ * here called as modules against a directory tree laid out as /sys/bus/usb/devices and
+ * /dev/bus/usb are. Their entry points, run from the real image, are tested in the
+ * proxy-stack tier (tests/proxy-stack/adbUsbPrograms.test.ts).
  */
-const program = (name: string): string => join(templatesDir(), 'android-adb', name);
 
 let root: string;
 beforeEach(() => {
@@ -36,19 +38,14 @@ function plug(
 const unplug = (name: string): void =>
   rmSync(join(root, 'sys', 'bus', 'usb', 'devices', name), { recursive: true, force: true });
 
-describe('usbDevices.mjs', () => {
-  const list = async () =>
-    JSON.parse((await execa('node', [program('usbDevices.mjs'), root])).stdout);
-
-  it('lists devices with their serial and current node, and nothing that is not a device', async () => {
+describe('listing the kernel USB devices', () => {
+  it('lists devices with their serial and current node, and nothing that is not a device', () => {
     plug('1-1', { serial: 'SIMPHONE0001', device: '2' });
     plug('1-2.3', { serial: 'SIMPHONE0002', bus: '2', device: '17' });
     plug('1-3', {});
     // A root hub, which the kernel lists beside the devices.
     plug('usb1', { serial: 'vhci_hcd.0' });
-    const devices = (await list()).sort((a: { node: string }, b: { node: string }) =>
-      a.node.localeCompare(b.node),
-    );
+    const devices = listUsbDevices(root).sort((a, b) => a.node.localeCompare(b.node));
     expect(devices).toEqual([
       { serial: 'SIMPHONE0001', vendorId: '18d1', productId: '4ee7', node: '/dev/bus/usb/001/002' },
       { serial: null, vendorId: '18d1', productId: '4ee7', node: '/dev/bus/usb/001/002' },
@@ -56,67 +53,93 @@ describe('usbDevices.mjs', () => {
     ]);
   });
 
-  it('lists nothing while the kernel has no USB subsystem', async () => {
+  it('lists nothing while the kernel has no USB subsystem', () => {
     rmSync(join(root, 'sys'), { recursive: true });
-    expect(await list()).toEqual([]);
+    expect(listUsbDevices(root)).toEqual([]);
   });
 
-  it('skips a device whose numbers are not numbers', async () => {
+  it('skips a device whose numbers are not numbers', () => {
     plug('1-1', { serial: 'A', bus: '../..', device: '2' });
-    expect(await list()).toEqual([]);
+    expect(listUsbDevices(root)).toEqual([]);
   });
 });
 
-/** Runs the watcher, collecting its lines. */
+/** A watcher whose clock and exit the test drives, collecting what it prints. */
 function watch(serial: string, node: string) {
-  const child = spawn('node', [program('usbWatch.mjs'), serial, node, root, '20']);
+  const parsed = parseWatchArguments([serial, node, root, '20']);
+  if (!parsed) throw new Error('the arguments were refused');
+  const stdin = new PassThrough();
   let out = '';
-  child.stdout.setEncoding('utf8');
-  child.stdout.on('data', (text: string) => (out += text));
-  const exited = new Promise<number | null>((resolve) => child.on('close', resolve));
-  const lines = async (count: number): Promise<string[]> => {
-    for (let i = 0; i < 400 && out.split('\n').filter(Boolean).length < count; i++) {
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-    return out.split('\n').filter(Boolean);
+  let exitCode: number | undefined;
+  let tick: (() => void) | undefined;
+  let cancelled = false;
+  watchDevice(parsed, {
+    stdin,
+    stdout: {
+      write(text, callback) {
+        out += text;
+        callback?.();
+      },
+    },
+    exit: (code) => (exitCode ??= code),
+    every(callback) {
+      tick = callback;
+      return () => (cancelled = true);
+    },
+  });
+  return {
+    stdin,
+    lines: () => out.split('\n').filter(Boolean),
+    /** One look at the device list, as a second passing. */
+    tick: () => tick?.(),
+    exitCode: () => exitCode,
+    cancelled: () => cancelled,
   };
-  return { child, exited, lines };
 }
 
-describe('usbWatch.mjs', () => {
+describe('the USB watcher', () => {
   const NODE = '/dev/bus/usb/001/002';
 
-  it('reports ok for the assigned device at its node, and then its loss', async () => {
+  it('reports ok for the assigned device at its node, and then its loss', () => {
     plug('1-1', { serial: 'SIMPHONE0001' });
     const watcher = watch('simphone0001', NODE);
-    expect(await watcher.lines(1)).toEqual(['ok']);
+    expect(watcher.lines()).toEqual(['ok']);
+    watcher.tick();
+    expect(watcher.lines()).toEqual(['ok']);
     unplug('1-1');
-    expect(await watcher.lines(2)).toEqual([
-      'ok',
-      'lost the assigned serial is no longer attached',
-    ]);
-    expect(await watcher.exited).toBe(0);
+    watcher.tick();
+    expect(watcher.lines()).toEqual(['ok', 'lost the assigned serial is no longer attached']);
+    expect(watcher.exitCode()).toBe(0);
+    expect(watcher.cancelled()).toBe(true);
   });
 
-  it('reports a different phone that reuses the number as lost, not as the assigned one', async () => {
+  it('reports a different phone that reuses the number as lost, not as the assigned one', () => {
     plug('1-1', { serial: 'SIMPHONE0001' });
     const watcher = watch('SIMPHONE0001', NODE);
-    await watcher.lines(1);
     unplug('1-1');
     plug('1-1', { serial: 'OTHERPHONE99' });
-    expect((await watcher.lines(2))[1]).toMatch(/^lost /);
+    watcher.tick();
+    expect(watcher.lines()[1]).toMatch(/^lost /);
   });
 
-  it('reports the assigned phone at another node as lost', async () => {
+  it('reports the assigned phone at another node as lost', () => {
     plug('1-1', { serial: 'SIMPHONE0001' });
     const watcher = watch('SIMPHONE0001', NODE);
-    await watcher.lines(1);
     unplug('1-1');
     plug('1-1', { serial: 'SIMPHONE0001', device: '4' });
-    expect(await watcher.lines(2)).toEqual([
+    watcher.tick();
+    expect(watcher.lines()).toEqual([
       'ok',
       'lost the assigned phone is now at /dev/bus/usb/001/004, not /dev/bus/usb/001/002',
     ]);
+  });
+
+  it('reports the loss when the device list cannot be read, rather than failing', () => {
+    plug('1-1', { serial: 'SIMPHONE0001' });
+    const watcher = watch('SIMPHONE0001', NODE);
+    rmSync(join(root, 'sys'), { recursive: true });
+    watcher.tick();
+    expect(watcher.lines()[1]).toBe('lost the assigned serial is no longer attached');
   });
 
   it.each([
@@ -134,61 +157,117 @@ describe('usbWatch.mjs', () => {
       () => plug('1-1', { serial: 'SIMPHONE0001', device: '5' }),
       /^unverified the assigned phone is now at \/dev\/bus\/usb\/001\/005/,
     ],
-  ])('refuses at the start when %s', async (_name, arrange, expected) => {
+  ])('refuses at the start when %s', (_name, arrange, expected) => {
     arrange();
     const watcher = watch('SIMPHONE0001', NODE);
-    const [line] = await watcher.lines(1);
-    expect(line).toMatch(expected);
-    expect(await watcher.exited).toBe(0);
+    expect(watcher.lines()).toHaveLength(1);
+    expect(watcher.lines()[0]).toMatch(expected);
+    expect(watcher.exitCode()).toBe(0);
   });
 
-  it('reports a node that cannot be opened as inaccessible, not as a lost phone', async () => {
+  it('reports a node that cannot be opened as inaccessible, not as a lost phone', () => {
     plug('1-1', { serial: 'SIMPHONE0001' });
     rmSync(join(root, 'dev'), { recursive: true });
     const watcher = watch('SIMPHONE0001', NODE);
-    expect((await watcher.lines(1))[0]).toMatch(
+    expect(watcher.lines()[0]).toMatch(
       /^inaccessible \/dev\/bus\/usb\/001\/002 could not be opened read-write: ENOENT$/,
     );
+    expect(watcher.exitCode()).toBe(0);
   });
 
   it('stops when the host closes its stdin', async () => {
     plug('1-1', { serial: 'SIMPHONE0001' });
     const watcher = watch('SIMPHONE0001', NODE);
-    await watcher.lines(1);
-    watcher.child.stdin.end();
-    expect(await watcher.exited).toBe(0);
+    watcher.stdin.end();
+    watcher.stdin.resume();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(watcher.exitCode()).toBe(0);
   });
 
   it.each([
-    ['a serial with a space', 'A B', NODE],
-    ['a node outside /dev/bus/usb', 'ABC', '/etc/passwd'],
-    ['a node with a path in it', 'ABC', '/dev/bus/usb/001/../002'],
-  ])('refuses %s', async (_name, serial, node) => {
-    const result = await execa('node', [program('usbWatch.mjs'), serial, node, root], {
-      reject: false,
+    ['a serial with a space', ['A B', NODE]],
+    ['no serial', [undefined, NODE]],
+    ['a node outside /dev/bus/usb', ['ABC', '/etc/passwd']],
+    ['a node with a path in it', ['ABC', '/dev/bus/usb/001/../002']],
+    ['no node', ['ABC']],
+  ])('refuses %s', (_name, args) => {
+    expect(parseWatchArguments([...args, root])).toBeNull();
+  });
+
+  it('accepts a serial and a node, with the root and interval being for tests', () => {
+    expect(parseWatchArguments(['ABC', NODE])).toEqual({
+      serial: 'ABC',
+      node: NODE,
+      root: '',
+      intervalMs: 1000,
     });
-    expect(result.exitCode).toBe(2);
-    expect(result.stdout).toBe('');
   });
 });
 
-describe('grantNode.mjs', () => {
-  const run = (...args: string[]) =>
-    execa('node', [program('grantNode.mjs'), ...args], { reject: false });
+describe('the USB node helper', () => {
+  const NODE_PATH = '/dev/susentorno-usb-node';
+  /** A node as the kernel shows one: character device 189:N, as root with mode 0600. */
+  const usbNode = (major = 189, minor = 130) => ({
+    isCharacterDevice: () => true,
+    rdev: ((major & 0xfff) << 8) | (minor & 0xff),
+    uid: 0,
+    gid: 0,
+    mode: 0o20600,
+  });
+  function fakeFs(node: ReturnType<typeof usbNode>, { takes = true } = {}) {
+    const calls: string[] = [];
+    let current = { ...node };
+    return {
+      calls,
+      fs: {
+        lstatSync: () => current,
+        chownSync: (path: string, uid: number, gid: number) => {
+          calls.push(`chown ${path} ${uid}:${gid}`);
+          if (takes) current = { ...current, gid };
+        },
+        chmodSync: (path: string, mode: number) => {
+          calls.push(`chmod ${path} ${mode.toString(8)}`);
+          if (takes) current = { ...current, mode: 0o20000 | mode };
+        },
+      },
+    };
+  }
 
-  it('changes nothing that is not a USB device node', async () => {
+  it('gives the USB node to the group, keeping its owner, with mode 0660', () => {
+    const { fs, calls } = fakeFs(usbNode());
+    grantNode('20777', NODE_PATH, fs);
+    expect(calls).toEqual([`chown ${NODE_PATH} 0:20777`, `chmod ${NODE_PATH} 660`]);
+  });
+
+  it('changes nothing that is not a USB device node', () => {
+    for (const node of [
+      { ...usbNode(), isCharacterDevice: () => false },
+      usbNode(8, 0),
+      usbNode(4, 64),
+    ]) {
+      const { fs, calls } = fakeFs(node);
+      expect(() => grantNode('20777', NODE_PATH, fs)).toThrow(/not a USB device node/);
+      expect(calls).toEqual([]);
+    }
+  });
+
+  it('refuses a regular file on the real file system, changing nothing', () => {
     const file = join(root, 'regular');
     writeFileSync(file, '');
-    chmodSync(file, 0o600);
-    const result = await run('20777', file);
-    expect(result.exitCode).toBe(1);
-    expect(result.stderr).toContain('not a USB device node');
-    expect(result.stdout).toBe('');
+    expect(() => grantNode('20777', file)).toThrow(GrantError);
   });
 
-  it.each([['0'], ['-1'], ['20777 --x'], ['abc'], ['']])('refuses the group %j', async (gid) => {
-    const result = await run(gid);
-    expect(result.exitCode).toBe(1);
-    expect(result.stderr).toContain('usage');
+  it('fails when the change did not take', () => {
+    const { fs } = fakeFs(usbNode(), { takes: false });
+    expect(() => grantNode('20777', NODE_PATH, fs)).toThrow('the change did not take');
   });
+
+  it.each([['0'], ['-1'], ['20777 --x'], ['abc'], [''], [undefined]])(
+    'refuses the group %j before looking at the path',
+    (gid) => {
+      const { fs, calls } = fakeFs(usbNode());
+      expect(() => grantNode(gid, NODE_PATH, fs)).toThrow(/usage/);
+      expect(calls).toEqual([]);
+    },
+  );
 });
