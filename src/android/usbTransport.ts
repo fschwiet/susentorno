@@ -1,4 +1,5 @@
 import type { Duplex } from 'node:stream';
+import type { AttachmentRecord } from './attachmentRecord';
 import { realClock, type Clock } from './clock';
 import {
   DeviceUnavailableError,
@@ -35,6 +36,11 @@ export interface UsbTransportOptions {
   /** The only way this module reaches usbipd-win. */
   usb: Usbipd;
   linux: UsbLinuxSide;
+  /**
+   * Written before each attachment and removed once the phone is confirmed detached, so a
+   * run killed in between leaves a way to find the phone again. Holds the serial only.
+   */
+  record?: AttachmentRecord;
   clock?: Clock;
 }
 
@@ -52,6 +58,7 @@ export function createUsbTransport({
   isolationName,
   usb,
   linux,
+  record,
   clock = realClock,
 }: UsbTransportOptions): DeviceTransport {
   requireSerial(serial);
@@ -64,17 +71,22 @@ export function createUsbTransport({
       const device = await usb.locate(serial);
       if (device.persistedGuid === null) {
         throw new DeviceUnavailableError(
-          `the phone is connected but not shared over USB/IP. Enabling USB debugging or changing the ` +
-            `USB mode can do that. Rerun 'susentorno android-setup${flag}' to share it again`,
+          'the phone is connected but not shared over USB/IP. Enabling USB debugging or changing the ' +
+            'USB mode can do that',
+          {
+            // Reconnecting does not fix this, and only android-setup can bind it.
+            action: `Run 'susentorno android-setup${flag}' to share it again. Access then returns by itself`,
+          },
         );
       }
       return { busId: device.busId!, attached: device.attached };
     } catch (error) {
+      // The operator is hosting, so the reason is the observation without a command to rerun.
       if (error instanceof UsbipdDeviceMissingError) {
-        throw new DeviceUnavailableError(error.message, { cause: error });
+        throw new DeviceUnavailableError(error.fact, { cause: error });
       }
       if (error instanceof UsbipdDeviceAmbiguousError) {
-        throw new DeviceUnverifiedError(error.message, { cause: error });
+        throw new DeviceUnverifiedError(error.fact, { cause: error });
       }
       throw error;
     }
@@ -117,11 +129,15 @@ export function createUsbTransport({
       // Attached by an earlier run or a person: start afresh, so the sequence below is
       // the whole of what makes it servable.
       if (located.attached) await usb.detach(serial);
-      let attached = false;
+      // Set before the attach, which can fail having done part of its work.
+      let mayBeAttached = false;
+      let busId: string | undefined;
       try {
+        record?.save(serial);
+        mayBeAttached = true;
         try {
           await usb.attach(located.busId);
-          attached = true;
+          busId = located.busId;
         } catch (error) {
           // Unplugged meanwhile is absence. Anything else is a fault.
           if (await isStillConnected(usb, serial)) throw error;
@@ -140,23 +156,41 @@ export function createUsbTransport({
         }
         return hold(node);
       } catch (error) {
-        throw await detachAfter(error, attached);
+        throw await detachAfter(error, mayBeAttached, busId);
       }
     },
   };
 
-  /** What goes wrong in detaching, together with what went wrong before it. */
-  async function detachAfter(error: unknown, attached: boolean): Promise<Error> {
+  /**
+   * What goes wrong in detaching, together with what went wrong before it. A device that is
+   * rejected is detached by serial, and also by the bus ID this attempt attached, since a
+   * device swapped in there before the check has a different serial. The record goes only
+   * when both are confirmed.
+   */
+  async function detachAfter(
+    error: unknown,
+    mayBeAttached: boolean,
+    busId: string | undefined,
+  ): Promise<Error> {
     const original = error instanceof Error ? error : new Error(String(error));
-    if (!attached) return original;
-    try {
-      await usb.detach(serial);
+    if (!mayBeAttached) return original;
+    const problems: string[] = [];
+    const attempt = async (detach: () => Promise<unknown>): Promise<void> => {
+      try {
+        await detach();
+      } catch (detachError) {
+        problems.push((detachError as Error).message);
+      }
+    };
+    await attempt(() => usb.detach(serial));
+    if (busId !== undefined) await attempt(() => usb.detachBusId(busId));
+    if (problems.length === 0) {
+      record?.clear();
       return original;
-    } catch (detachError) {
-      return new Error(`${original.message}; then ${(detachError as Error).message}`, {
-        cause: detachError,
-      });
     }
+    return new Error(`${original.message}; then ${problems.join('; then ')}`, {
+      cause: original,
+    });
   }
 
   function hold(node: string): AcquiredDevice {
@@ -170,7 +204,7 @@ export function createUsbTransport({
       connect: (openProgram) => watch(openProgram),
       release() {
         // Tried again after a failure, but not repeated once it worked.
-        released ??= detachAssignedPhone(usb, serial).catch((error: unknown) => {
+        released ??= detachAssignedPhone(usb, serial, record).catch((error: unknown) => {
           released = undefined;
           throw error;
         });
@@ -247,12 +281,18 @@ async function isStillConnected(usb: Usbipd, serial: string): Promise<boolean> {
  * Detaches the assigned phone, and only it. Nothing to do when usbipd-win is not
  * installed, since then nothing could have attached it.
  */
-export async function detachAssignedPhone(usb: Usbipd, serial: string): Promise<void> {
+export async function detachAssignedPhone(
+  usb: Usbipd,
+  serial: string,
+  record?: Pick<AttachmentRecord, 'clear'>,
+): Promise<void> {
   try {
     await usb.detach(serial);
   } catch (error) {
     if (!(error instanceof UsbipdMissingError)) throw error;
   }
+  // Confirmed: detached, or there is no usbipd-win that could have attached it.
+  record?.clear();
 }
 
 /** Detaches the assigned phone with this host's usbipd-win. */

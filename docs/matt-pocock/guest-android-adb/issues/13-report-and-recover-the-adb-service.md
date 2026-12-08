@@ -62,3 +62,10 @@ Cleanup assumes one `run-hosting` for each environment and isolation name. It do
 - Ticket 19: the next action is fixed for each state. Telling the operator to rerun `android-setup` for an unbound phone has to go in the error's message, or the table needs a variant.
 - Ticket 20: `findAdbContainers` finds the enabled run's container for an environment and isolation name. There is none while the phone is missing, but the listener on `15022` still answers with the assignment's host key.
 - Ticket 15: the emulator starts its host ADB server again if it is stopped soon after boot. Here it had to be stopped twice.
+
+### Review fixes (2026-12-08)
+
+- `service stopped` now names the failing component (`cleaning up an earlier ADB container`, `starting the ADB container`, `the ADB server`, `removing the ADB container`, or `the ADB image`), the number of failures and the last error.
+- A missing ADB image is refused at startup with the exact `android-setup` command (with `--isolation-name`). If it goes missing during a run, the service stops at once, naming that command, and does not use the retries. Docker being unable to answer stays an ordinary retried fault.
+- A phone that is connected but not bound now says `Run 'susentorno android-setup...' to share it again` as the next action, and the line is printed again when the next action changes. Reasons from hosting no longer say `then rerun`.
+- Stale cleanup now also uses the attachment record described in ticket 19.

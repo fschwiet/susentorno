@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { confirmAdbOptIn } from '../../../src/android/adbOptIn';
+import type { DockerCli, DockerResult } from '../../../src/android/dockerCli';
 import { createUsbipd } from '../../../src/android/usbipd';
 import { fakeUsbipd, installerRow, WSL } from './fakeUsbipd';
 import { androidAssignmentFile, saveAndroidAssignment } from '../../../src/android/assignment';
@@ -24,6 +25,10 @@ const SCOPED_RULE = {
 let cwd: string;
 let rules: object[];
 let questions: string[];
+let imageProblem: DockerResult | undefined;
+
+/** Docker, which has the ADB image unless the test says otherwise. */
+const docker: DockerCli = async () => imageProblem ?? { exitCode: 0, stdout: '', stderr: '' };
 
 beforeEach(() => {
   cwd = mkdtempSync(join(tmpdir(), 'susentorno-adb-opt-in-'));
@@ -31,6 +36,7 @@ beforeEach(() => {
   saveAndroidAssignment(envPaths(cwd), 'test', EMULATOR);
   rules = [SCOPED_RULE];
   questions = [];
+  imageProblem = undefined;
 });
 afterEach(() => rmSync(cwd, { recursive: true, force: true }));
 
@@ -46,6 +52,7 @@ const optIn = (answer?: string | Error, phoneOffline = false) =>
     },
     {
       exec: { run: async () => ({ exitCode: 0, stdout: JSON.stringify(rules) }) },
+      docker,
       ask:
         answer === undefined
           ? undefined
@@ -112,6 +119,49 @@ describe('configuration that refuses the opt-in', () => {
   });
 });
 
+describe('the ADB image', () => {
+  afterEach(() => expect(questions).toEqual([]));
+
+  it('is required before anything is asked, and the refusal names the exact command', async () => {
+    imageProblem = { exitCode: 1, stdout: '', stderr: 'Error: No such image: susentorno-adb:1' };
+    await expect(optIn('y')).rejects.toThrow(
+      /ADB image.*not built.*Run 'susentorno android-setup --isolation-name test'/s,
+    );
+  });
+
+  it('is not guessed at when Docker cannot say', async () => {
+    imageProblem = { exitCode: 1, stdout: '', stderr: 'Cannot connect to the Docker daemon' };
+    await expect(optIn('y')).rejects.toThrow(/Docker.*Cannot connect to the Docker daemon/s);
+  });
+
+  it('is named without a flag for the unnamed isolation', async () => {
+    imageProblem = { exitCode: 1, stdout: '', stderr: 'No such image' };
+    saveAndroidAssignment(envPaths(cwd), undefined, EMULATOR);
+    const attempt = confirmAdbOptIn(
+      {
+        paths: envPaths(cwd),
+        isolationName: undefined,
+        network: { adapterAlias: 'vEthernet (susentorno-internal)', address: '192.168.67.1' },
+        homedir: 'C:\\Users\\me',
+        phoneOffline: true,
+      },
+      {
+        exec: {
+          run: async () => ({
+            exitCode: 0,
+            stdout: JSON.stringify([
+              { ...SCOPED_RULE, interfaceAlias: 'vEthernet (susentorno-internal)' },
+            ]),
+          }),
+        },
+        docker,
+        ask: undefined,
+      },
+    );
+    await expect(attempt).rejects.toThrow(/Run 'susentorno android-setup'/);
+  });
+});
+
 it('refuses when the firewall cannot be read', async () => {
   for (const result of [
     { exitCode: 1, stdout: 'ERROR: no CIM' },
@@ -125,7 +175,7 @@ it('refuses when the firewall cannot be read', async () => {
         homedir: 'C:\\Users\\me',
         phoneOffline: true,
       },
-      { exec: { run: async () => result }, ask: undefined },
+      { exec: { run: async () => result }, docker, ask: undefined },
     );
     await expect(attempt).rejects.toThrow(/could not be checked/);
   }
@@ -161,6 +211,7 @@ describe('a USB assignment', () => {
           }),
         },
         ask: undefined,
+        docker,
         usb: createUsbipd((args) => host.run(args)),
         interfaces: { [WSL.adapterAlias]: [{ family: 'IPv4', address: WSL.address }] } as never,
       },
@@ -206,6 +257,7 @@ describe('a USB assignment', () => {
       {
         exec: { run: async () => ({ exitCode: 0, stdout: JSON.stringify(rules) }) },
         ask: undefined,
+        docker,
         usb: createUsbipd((args) => host.run(args)),
         interfaces: {},
       },

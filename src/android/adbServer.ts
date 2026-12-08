@@ -4,8 +4,7 @@ import type { EnvPaths } from '../envPaths';
 import { adbContainerLabels, removeAdbContainer } from './adbContainers';
 import { trackAdbDevice, type AdbDeviceState } from './adbDeviceTracker';
 import { adbHostRequest } from './adbHostRequest';
-import { adbImageName } from './adbTools';
-import { AdbToolsError } from './adbToolsError';
+import { adbImageName, requireAdbImage } from './adbTools';
 import { writeAdbKeyFiles, type AndroidAssignment } from './assignment';
 import { openContainerStream } from './containerStream';
 import {
@@ -62,11 +61,7 @@ export async function startAdbServer(
   docker: DockerCli = realDockerCli,
 ): Promise<AdbServer> {
   const image = adbImageName();
-  if ((await docker(['image', 'inspect', image])).exitCode !== 0) {
-    throw new AdbToolsError(
-      `the ADB image ${image} is not available. Check that Docker is running, then rerun 'susentorno android-setup'.`,
-    );
-  }
+  await requireAdbImage(docker, isolationName);
 
   const device = await transport.acquire();
   let lostReason: string | undefined;

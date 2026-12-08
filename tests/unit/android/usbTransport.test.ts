@@ -29,6 +29,9 @@ function setup(windows: FakeDevice[] = [BOUND]) {
     grantError: undefined as Error | undefined,
     grants: [] as string[],
     listCalls: 0,
+    /** What the attachment record was told, in order. */
+    record: [] as string[],
+    saveError: undefined as Error | undefined,
   };
   const run = usb.run;
   usb.run = async (args) => {
@@ -71,6 +74,15 @@ function setup(windows: FakeDevice[] = [BOUND]) {
     usb: createUsbipd((args) => usb.run(args)),
     linux,
     clock,
+    record: {
+      save(serial: string) {
+        if (world.saveError) throw world.saveError;
+        // Whether anything had been attached yet when the record was written.
+        const attached = usb.calls.some((call) => call[0] === 'attach');
+        world.record.push(`save ${serial}${attached ? ' after attach' : ''}`);
+      },
+      clear: () => void world.record.push('clear'),
+    },
   });
   return { world, transport, slowTimers };
 }
@@ -195,12 +207,25 @@ describe('attaching and verifying the assigned phone', () => {
       expect(await failure(transport.acquire())).toBeInstanceOf(DeviceUnavailableError);
     });
 
-    it('a phone that is not bound sends the operator to android-setup', async () => {
+    it('a phone that is not bound sends the operator to android-setup, as the action', async () => {
       const { world, transport } = setup([PIXEL]);
-      const error = await failure(transport.acquire());
+      const error = (await failure(transport.acquire())) as DeviceUnavailableError;
       expect(error).toBeInstanceOf(DeviceUnavailableError);
-      expect(error.message).toContain("'susentorno android-setup --isolation-name test'");
+      expect(error.action).toContain("'susentorno android-setup --isolation-name test'");
       expect(world.events).toEqual([]);
+      expect(world.record).toEqual([]);
+    });
+
+    it('says a phone that is missing or twice present will be picked up, without telling the operator to rerun', async () => {
+      const missing = await failure(setup([]).transport.acquire());
+      expect(missing.message).toContain(`no connected USB device has the serial ${SERIAL}`);
+      const twin = { ...BOUND, InstanceId: 'USB\\VID_04E8&PID_6860\\0a1b2c3d4e5f', BusId: '2-4' };
+      const twice = await failure(setup([BOUND, twin]).transport.acquire());
+      expect(twice.message).toContain('2 connected devices have the serial');
+      for (const error of [missing, twice, await failure(setup([PIXEL]).transport.acquire())]) {
+        expect(error.message).not.toMatch(/rerun/i);
+        expect((error as DeviceUnavailableError).action ?? '').not.toMatch(/then rerun/i);
+      }
     });
 
     it('a phone that was unplugged while it was being attached', async () => {
@@ -242,6 +267,154 @@ describe('attaching and verifying the assigned phone', () => {
       expect(error.message).toContain('may not be the assigned phone');
       expect(error.message).toContain('could not detach');
     });
+  });
+});
+
+describe('a device swapped in at the bus ID', () => {
+  const OTHER: FakeDevice = {
+    InstanceId: 'USB\\VID_18D1&PID_4EE7\\OTHERPHONE99',
+    Description: 'Another phone',
+    BusId: '2-3',
+    PersistedGuid: GUID_A,
+  };
+
+  /** The phone is replaced by another device between the lookup and the attach. */
+  function swapOnAttach(world: ReturnType<typeof setup>['world']) {
+    const inner = world.usb.run;
+    world.usb.run = async (args) => {
+      if (args[0] === 'attach') world.usb.devices = [OTHER, ...world.usb.devices.slice(1)];
+      return inner(args);
+    };
+    world.onAttach = [{ serial: 'OTHERPHONE99', node: NODE }];
+  }
+
+  it('is detached again, though the saved serial is not the one attached', async () => {
+    const { world, transport } = setup();
+    swapOnAttach(world);
+    expect(await failure(transport.acquire())).toBeInstanceOf(DeviceUnverifiedError);
+    expect(world.events.at(-1)).toBe('detach 2-3');
+    expect(world.usb.devices[0].ClientIPAddress).toBeNull();
+    expect(world.grants).toEqual([]);
+  });
+
+  it('touches no other attached device', async () => {
+    const bystander: FakeDevice = {
+      InstanceId: 'USB\\VID_04E8&PID_6860\\BYSTANDER1',
+      Description: "Somebody else's",
+      BusId: '2-4',
+      PersistedGuid: GUID_A,
+      ClientIPAddress: '172.26.144.2',
+    };
+    const { world, transport } = setup([BOUND, bystander]);
+    swapOnAttach(world);
+    await failure(transport.acquire());
+    expect(world.usb.devices[1].ClientIPAddress).toBe('172.26.144.2');
+    expect(world.events).not.toContain('detach 2-4');
+  });
+
+  it('says so when the replacement cannot be detached', async () => {
+    const { world, transport } = setup();
+    swapOnAttach(world);
+    world.usb.detachExit = 1;
+    const error = await failure(transport.acquire());
+    expect(error.message).toContain('could not detach');
+  });
+
+  it('is also detached when it is swapped in during the helper step', async () => {
+    const { world, transport } = setup();
+    world.afterGrant = () => {
+      world.usb.devices = [{ ...OTHER, ClientIPAddress: '172.26.144.2' }];
+      world.linux = [{ serial: 'OTHERPHONE99', node: NODE }];
+    };
+    expect(await failure(transport.acquire())).toBeInstanceOf(DeviceUnverifiedError);
+    expect(world.usb.devices[0].ClientIPAddress).toBeNull();
+  });
+
+  it('does not detach by bus ID when the phone verified', async () => {
+    const { world, transport } = setup();
+    await transport.acquire();
+    expect(world.events.filter((event) => event.startsWith('detach'))).toEqual([]);
+  });
+});
+
+describe('the record of what this transport attached', () => {
+  it('is written before the phone is attached, with the serial and nothing else', async () => {
+    const { world, transport } = setup();
+    await transport.acquire();
+    expect(world.record).toEqual([`save ${SERIAL}`]);
+  });
+
+  it('is not written for a phone that is absent, unbound or twice present', async () => {
+    for (const phones of [[], [PIXEL]]) {
+      const { world, transport } = setup(phones);
+      await failure(transport.acquire());
+      expect(world.record).toEqual([]);
+    }
+  });
+
+  it('is removed once a rejected phone is confirmed detached', async () => {
+    const { world, transport } = setup();
+    world.onAttach = [{ serial: 'OTHERPHONE99', node: NODE }];
+    await failure(transport.acquire());
+    expect(world.record).toEqual([`save ${SERIAL}`, 'clear']);
+  });
+
+  it('is kept when the detach of a rejected phone fails, so the next start retries', async () => {
+    const { world, transport } = setup();
+    world.onAttach = [{ serial: 'OTHERPHONE99', node: NODE }];
+    world.usb.detachExit = 1;
+    await failure(transport.acquire());
+    expect(world.record).toEqual([`save ${SERIAL}`]);
+  });
+
+  it('is removed when an attach that failed left nothing attached', async () => {
+    const { world, transport } = setup();
+    world.usb.attachExit = 1;
+    await failure(transport.acquire());
+    expect(world.record).toEqual([`save ${SERIAL}`, 'clear']);
+  });
+
+  it('is kept while the phone is held, removed when it is released, and kept if that fails', async () => {
+    const { world, transport } = setup();
+    const held = await transport.acquire();
+    expect(world.record).toEqual([`save ${SERIAL}`]);
+    world.usb.detachExit = 1;
+    await expect(held.release()).rejects.toThrow('could not detach');
+    expect(world.record).toEqual([`save ${SERIAL}`]);
+    world.usb.detachExit = 0;
+    await held.release();
+    expect(world.record).toEqual([`save ${SERIAL}`, 'clear']);
+  });
+
+  it('keeps a phone from being attached when it cannot be written', async () => {
+    const { world, transport } = setup();
+    world.saveError = new Error('the disk is full');
+    const error = await failure(transport.acquire());
+    expect(error.message).toContain('the disk is full');
+    expect(error).not.toBeInstanceOf(DeviceUnavailableError);
+    expect(world.events).toEqual([]);
+  });
+
+  it('is removed by a detach that finds usbipd-win gone, since nothing can be attached then', async () => {
+    const calls: string[] = [];
+    const { world } = setup();
+    world.usb.missing = true;
+    await detachAssignedPhone(createUsbipd(world.usb.run), SERIAL, {
+      clear: () => void calls.push('clear'),
+    });
+    expect(calls).toEqual(['clear']);
+  });
+
+  it('is not removed by a detach that failed', async () => {
+    const calls: string[] = [];
+    const { world } = setup([{ ...BOUND, ClientIPAddress: '1.2.3.4' }]);
+    world.usb.detachExit = 1;
+    await expect(
+      detachAssignedPhone(createUsbipd(world.usb.run), SERIAL, {
+        clear: () => void calls.push('clear'),
+      }),
+    ).rejects.toThrow('could not detach');
+    expect(calls).toEqual([]);
   });
 });
 

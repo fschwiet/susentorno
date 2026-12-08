@@ -50,7 +50,6 @@ describe('setup-android.md matches the Android commands', () => {
     'is offline, and there is no terminal to ask at. ',
     'Take it offline, then start again, ',
     'to repair it.',
-    'is not available. Check that Docker is running, then rerun',
     'If another Windows program ',
     'Enabling USB debugging or changing the ',
     'Stop it with',
@@ -83,7 +82,15 @@ describe('setup-android.md matches the Android commands', () => {
     ['src/android/adbOptIn.ts', 'to repair it.'],
     ['src/android/assignment.ts', "Run 'susentorno android-setup --clear"],
     ['src/commands/runHosting.ts', '--android cannot be combined with --no-forward'],
-    ['src/android/adbServer.ts', 'is not available. Check that Docker is running, then rerun'],
+    ['src/android/adbTools.ts', 'is not built. Run '],
+    ['src/android/adbTools.ts', "' to build it"],
+    ['src/android/adbTools.ts', 'could not check for the ADB image'],
+    ['src/android/adbService.ts', 'failing component: '],
+    ['src/android/adbService.ts', 'cleaning up an earlier ADB container'],
+    ['src/android/adbService.ts', 'starting the ADB container'],
+    ['src/android/adbService.ts', 'removing the ADB container'],
+    ['src/commands/androidSetup.ts', 'which an earlier run-hosting had left attached.'],
+    ['src/android/usbTransport.ts', 'to share it again. Access then returns by itself'],
     ['src/android/usbipd.ts', 'usbipd-win is not installed.'],
     ['src/android/usbipd.ts', 'mirrored networking is not supported'],
     ['src/android/usbipd.ts', 'If another Windows program '],
@@ -119,10 +126,10 @@ describe('setup-android.md matches the Android commands', () => {
   });
 
   it('quotes each fragment as the guide prints it', () => {
-    const text = guide.replace(/s+/g, ' ');
+    const text = guide.replace(/\s+/g, ' ');
     for (const [, fragment] of quoted) {
       if (SOURCE_ONLY.has(fragment)) continue;
-      expect(text, fragment).toContain(fragment.trim().replace(/s+/g, ' '));
+      expect(text, fragment).toContain(fragment.trim().replace(/\s+/g, ' '));
     }
   });
 

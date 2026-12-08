@@ -35,11 +35,26 @@ export class UsbipdError extends AndroidAssignmentError {}
 /** usbipd.exe was not found. */
 export class UsbipdMissingError extends UsbipdError {}
 
+/**
+ * What the operator should do about the assigned phone depends on who is asking: a command
+ * says to rerun it, and hosting has nothing to rerun. So the observation is kept apart from
+ * the advice, and `message` has both for the commands.
+ */
+class UsbipdDeviceError extends UsbipdError {
+  constructor(
+    /** What was observed. */
+    readonly fact: string,
+    remedy?: string,
+  ) {
+    super(remedy === undefined ? fact : `${fact}. ${remedy}`);
+  }
+}
+
 /** No connected device has the assigned serial. Expected while the phone is unplugged. */
-export class UsbipdDeviceMissingError extends UsbipdError {}
+export class UsbipdDeviceMissingError extends UsbipdDeviceError {}
 
 /** More than one connected device has the assigned serial, so none can be told to be the phone. */
-export class UsbipdDeviceAmbiguousError extends UsbipdError {}
+export class UsbipdDeviceAmbiguousError extends UsbipdDeviceError {}
 
 export const USBIP_PORT = 3240;
 /** The display name the installer gives its firewall rule. */
@@ -174,14 +189,15 @@ export function createUsbipd(run: UsbipdRun) {
     );
     if (matches.length === 0) {
       throw new UsbipdDeviceMissingError(
-        `no connected USB device has the serial ${serial}. Plug the phone in, enable USB debugging, ` +
-          `and unlock it, then rerun. Windows may show it under another serial, or none, until USB debugging is on.`,
+        `no connected USB device has the serial ${serial}`,
+        'Plug the phone in, enable USB debugging, and unlock it, then rerun. ' +
+          'Windows may show it under another serial, or none, until USB debugging is on.',
       );
     }
     if (matches.length > 1) {
       throw new UsbipdDeviceAmbiguousError(
-        `${matches.length} connected devices have the serial ${serial} (bus IDs ${matches.map((m) => m.busId).join(', ')}). ` +
-          'The assignment must identify one phone. Unplug the others, then rerun.',
+        `${matches.length} connected devices have the serial ${serial} (bus IDs ${matches.map((m) => m.busId).join(', ')})`,
+        'The assignment must identify one phone. Unplug the others, then rerun.',
       );
     }
     return matches[0];
@@ -288,6 +304,26 @@ export function createUsbipd(run: UsbipdRun) {
           `usbipd could not attach bus ID ${busId} (exit ${result.exitCode}): ` +
             `${printable((result.stderr + result.stdout).trim(), 200)}. If another Windows program ` +
             'has the phone open (an adb.exe server, Android Studio, a phone manager), close it.',
+        );
+      }
+    },
+
+    /**
+     * Detaches whatever is attached at this bus ID, which the caller attached itself a moment
+     * ago and is now rejecting. For a device that was swapped in before the serial could be
+     * checked, which a detach by serial cannot find. Nothing at another bus ID is touched, and
+     * nothing is done for a bus ID that is not attached. Fails only if it is still attached.
+     */
+    async detachBusId(busId: string): Promise<void> {
+      if (!BUS_ID.test(busId))
+        throw new UsbipdError(`'${printable(busId, 40)}' is not a USB bus ID.`);
+      const attachedHere = async (): Promise<boolean> =>
+        (await readState()).some((device) => device.busId === busId && device.attached);
+      if (!(await attachedHere())) return;
+      await call(['detach', '--busid', busId]);
+      if (await attachedHere()) {
+        throw new UsbipdError(
+          `could not detach bus ID ${busId} from WSL. Run 'usbipd detach --busid ${busId}' in a terminal.`,
         );
       }
     },

@@ -3,7 +3,7 @@ import { copyFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { templatesDir } from '../templates';
-import { AdbToolsError } from './adbToolsError';
+import { AdbImageMissingError, AdbToolsError } from './adbToolsError';
 import { realDockerCli, requireDocker, type DockerCli } from './dockerCli';
 import {
   ANDROID_SDK_LICENSE_URL,
@@ -16,6 +16,30 @@ import {
   type PlatformToolsArchives,
   type PlatformToolsRelease,
 } from './platformTools';
+
+/**
+ * Throws AdbImageMissingError, naming the exact `android-setup` command, unless Docker has
+ * the image this version runs. An image that Docker cannot be asked about is a plain error,
+ * since it may be there once Docker answers.
+ */
+export async function requireAdbImage(
+  docker: DockerCli,
+  isolationName: string | undefined,
+): Promise<void> {
+  const image = adbImageName();
+  const inspected = await docker(['image', 'inspect', image]);
+  if (inspected.exitCode === 0) return;
+  if (/no such image/i.test(inspected.stderr)) {
+    const flag = isolationName === undefined ? '' : ` --isolation-name ${isolationName}`;
+    throw new AdbImageMissingError(
+      `the ADB image ${image} is not built. Run 'susentorno android-setup${flag}' to build it ` +
+        '(a susentorno update changes the image)',
+    );
+  }
+  throw new Error(
+    `could not check for the ADB image ${image}. Check that Docker is running: ${inspected.stderr.trim()}`,
+  );
+}
 
 /** Susentorno's own part of the image: its recipe and the fixed relay programs. */
 const IMAGE_SOURCES = [

@@ -13,6 +13,7 @@ import {
   type AndroidAssignment,
   type AssignedDevice,
 } from '../../../src/android/assignment';
+import { AdbImageMissingError } from '../../../src/android/adbToolsError';
 import {
   DeviceUnavailableError,
   DeviceUnverifiedError,
@@ -329,6 +330,29 @@ describe('a lost device', () => {
   });
 });
 
+describe('the next action for a missing phone', () => {
+  it("can be the problem's own, such as running android-setup, and changes the line when it changes", async () => {
+    host.problem = new DeviceUnavailableError('connected but not shared', {
+      action:
+        "Run 'susentorno android-setup --isolation-name test' to share it. Access then returns by itself",
+    });
+    await start();
+    expect(reports[0]).toContain('waiting for phone');
+    expect(reports[0]).toContain(
+      "Run 'susentorno android-setup --isolation-name test' to share it",
+    );
+    expect(reports[0]).not.toContain('Reconnect it');
+
+    // The same state with the ordinary action is a change the operator needs to see.
+    host.problem = new DeviceUnavailableError('no connected USB device has the serial');
+    await clock.advance(10_000);
+    expect(reports).toHaveLength(2);
+    expect(reports[1]).toContain(
+      'Reconnect it, and unlock it if needed. Access then returns by itself',
+    );
+  });
+});
+
 describe('a failing service', () => {
   it('is restarted 5 times with increasing delay, then stops and names the failure', async () => {
     host.problem = new Error('could not start the ADB container: no space');
@@ -358,6 +382,58 @@ describe('a failing service', () => {
     expect(host.starts()).toBe(6);
     expect(reports).toHaveLength(2);
     await expect(forward()).rejects.toThrow(/Channel open failure/);
+  });
+
+  it('names the container start when that keeps failing', async () => {
+    host.problem = new Error('could not start the ADB container: no space');
+    await start();
+    await clock.advance(5 * MINUTE);
+    expect(reports.at(-1)).toContain('service stopped');
+    expect(reports.at(-1)).toMatch(/failing component: starting the ADB container/);
+    expect(reports.at(-1)).toContain('no space');
+  });
+
+  it('names the ADB server when it keeps exiting', async () => {
+    host.deviceState = undefined;
+    await start();
+    for (let i = 0; i < 5; i++) await failAndRestart();
+    host.end(serverExit());
+    await settle();
+    expect(reports.at(-1)).toContain('service stopped');
+    expect(reports.at(-1)).toMatch(/failing component: the ADB server\b/);
+  });
+
+  it('names the removal of the container when that is what keeps failing', async () => {
+    host.deviceState = undefined;
+    host.closeProblem = new Error('could not remove the ADB container x');
+    await start();
+    for (let i = 0; i < 6; i++) {
+      host.end(deviceLoss());
+      await clock.advance(2 * MINUTE);
+    }
+    expect(reports.at(-1)).toContain('service stopped');
+    expect(reports.at(-1)).toMatch(/failing component: removing the ADB container/);
+  });
+
+  it('names the cleanup of an earlier container when that keeps failing', async () => {
+    host.cleanupProblem = new Error('could not look for ADB containers: no daemon');
+    await start();
+    await clock.advance(5 * MINUTE);
+    expect(reports.at(-1)).toContain('service stopped');
+    expect(reports.at(-1)).toMatch(/failing component: cleaning up an earlier ADB container/);
+  });
+
+  it('stops at once, naming the action, when the ADB image is gone', async () => {
+    host.problem = new AdbImageMissingError(
+      "the ADB image x is not built. Run 'susentorno android-setup --isolation-name test'",
+    );
+    await start();
+    expect(states()).toEqual(['service stopped']);
+    expect(reports[0]).toContain("Run 'susentorno android-setup --isolation-name test'");
+    expect(reports[0]).toMatch(/failing component: the ADB image/);
+    host.problem = undefined;
+    await clock.advance(10 * MINUTE);
+    expect(host.starts()).toBe(1);
   });
 
   it('counts servers that start and then exit, as after adb kill-server', async () => {

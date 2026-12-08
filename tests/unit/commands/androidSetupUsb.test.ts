@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir, type NetworkInterfaceInfo } from 'node:os';
 import { join } from 'node:path';
+import { adbContainerLabels } from '../../../src/android/adbContainers';
 import { readAndroidAssignment } from '../../../src/android/assignment';
+import { readAttachmentRecord, saveAttachmentRecord } from '../../../src/android/attachmentRecord';
+import type { DockerResult } from '../../../src/android/dockerCli';
 import {
   executeAndroidSetup,
   type AndroidSetupCommandOptions,
@@ -50,6 +53,8 @@ function fakeHost(devices: FakeDevice[] = [PIXEL]) {
     adbRules: [] as string[],
     adbRuleCreationFails: false,
     adbProcesses: '',
+    /** The ADB containers Docker lists, by id, with their labels. */
+    containers: {} as Record<string, Record<string, string>>,
     answer: undefined as string | undefined,
     questions: [] as string[],
     out: [] as string[],
@@ -62,6 +67,19 @@ function fakeHost(devices: FakeDevice[] = [PIXEL]) {
         {
           exec: { run: async (command) => respond(command) },
           usbipdRun: usbipd.run,
+          docker: async (args: string[]): Promise<DockerResult> => {
+            const ok = (stdout: string): DockerResult => ({ exitCode: 0, stdout, stderr: '' });
+            if (args[0] === 'ps') return ok(Object.keys(host.containers).join('\n'));
+            return ok(
+              JSON.stringify(
+                Object.entries(host.containers).map(([Id, Labels]) => ({
+                  Id,
+                  Config: { Labels },
+                  State: { Status: 'running' },
+                })),
+              ),
+            );
+          },
           ask:
             host.answer === undefined
               ? undefined
@@ -413,6 +431,72 @@ describe('android-setup --clear for a USB phone', () => {
     expect(await host.run({ clear: true })).toBe(0);
     expect(host.assignment()).toBeNull();
     expect(host.err.join('\n')).toMatch(/unreadable.*usbipd unbind/s);
+  });
+});
+
+describe('android-setup and a phone that a killed run left attached', () => {
+  const ATTACHED = { ...PIXEL, PersistedGuid: GUID_A, ClientIPAddress: '172.26.144.2' };
+  const record = () => readAttachmentRecord(envPaths(cwd), 'test');
+
+  it('--clear detaches it, forgets it, and says so', async () => {
+    const host = fakeHost([ATTACHED]);
+    await host.run({ serial: SERIAL });
+    saveAttachmentRecord(envPaths(cwd), 'test', SERIAL);
+    expect(await host.run({ clear: true })).toBe(0);
+    expect(host.usbipd.devices.every((d) => d.ClientIPAddress == null)).toBe(true);
+    expect(record()).toBeUndefined();
+    expect(host.out.join('\n')).toMatch(/detached USB phone 0A1B2C3D4E5F/);
+  });
+
+  it('--clear keeps the record, and fails, when the phone will not detach', async () => {
+    const host = fakeHost([ATTACHED]);
+    await host.run({ serial: SERIAL });
+    saveAttachmentRecord(envPaths(cwd), 'test', SERIAL);
+    host.usbipd.detachExit = 1;
+    expect(await host.run({ clear: true })).toBe(1);
+    expect(host.assignment()).toBeNull();
+    expect(record()).toBe(SERIAL);
+    expect(host.err.join('\n')).toMatch(/could not detach.*next run-hosting/s);
+  });
+
+  it('--clear leaves a phone alone that a live container of another environment holds', async () => {
+    const host = fakeHost([ATTACHED]);
+    await host.run({ serial: SERIAL });
+    saveAttachmentRecord(envPaths(cwd), 'test', SERIAL);
+    host.containers.theirs = adbContainerLabels(envPaths('C:\\work\\elsewhere'), 'test', {
+      kind: 'usb',
+      serial: SERIAL,
+    });
+    expect(await host.run({ clear: true })).toBe(0);
+    expect(host.usbipd.devices.some((d) => d.ClientIPAddress != null)).toBe(true);
+    expect(record()).toBeUndefined();
+    expect(host.out.join('\n')).toMatch(/was left attached to WSL/);
+  });
+
+  it('--clear with no record detaches nothing, however the phone is attached', async () => {
+    const host = fakeHost([ATTACHED]);
+    await host.run({ serial: SERIAL });
+    expect(await host.run({ clear: true })).toBe(0);
+    expect(host.usbipd.calls.filter((call) => call[0] === 'detach')).toEqual([]);
+  });
+
+  it('replacing the phone detaches the one the record names', async () => {
+    const host = fakeHost([ATTACHED, OTHER]);
+    await host.run({ serial: SERIAL });
+    saveAttachmentRecord(envPaths(cwd), 'test', SERIAL);
+    expect(await host.run({ serial: 'R58M1234567' })).toBe(0);
+    expect(host.usbipd.devices.find((d) => d.BusId === '2-3')?.ClientIPAddress).toBeNull();
+    expect(record()).toBeUndefined();
+    expect(host.out.join('\n')).toMatch(/detached USB phone 0A1B2C3D4E5F/);
+  });
+
+  it('rerunning for the same phone leaves its record, and the phone, for the next hosting start', async () => {
+    const host = fakeHost([ATTACHED]);
+    await host.run({ serial: SERIAL });
+    saveAttachmentRecord(envPaths(cwd), 'test', SERIAL);
+    expect(await host.run({ serial: SERIAL })).toBe(0);
+    expect(record()).toBe(SERIAL);
+    expect(host.usbipd.calls.filter((call) => call[0] === 'detach')).toEqual([]);
   });
 });
 

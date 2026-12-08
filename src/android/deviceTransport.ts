@@ -39,8 +39,19 @@ export interface DeviceTransport {
   acquire(): Promise<AcquiredDevice>;
 }
 
-/** The assigned device is absent, which is expected and is not a fault in the service. */
-export class DeviceUnavailableError extends Error {}
+/**
+ * The assigned device is absent, which is expected and is not a fault in the service.
+ * `action` replaces the usual next step in the report, for the rare absence that
+ * reconnecting does not fix.
+ */
+export class DeviceUnavailableError extends Error {
+  readonly action?: string;
+
+  constructor(message: string, options?: ErrorOptions & { action?: string }) {
+    super(message, options);
+    this.action = options?.action;
+  }
+}
 
 /** Something is connected, but it could not be shown to be the assigned device. */
 export class DeviceUnverifiedError extends DeviceUnavailableError {}

@@ -5,7 +5,9 @@ import {
   clearAndroidSetup,
   type AssignDeviceResult,
   type ClearAndroidSetupResult,
+  type RecordedPhoneOutcome,
 } from '../android/androidSetup';
+import { realDockerCli, type DockerCli } from '../android/dockerCli';
 import { prepareAdbTools, type AdbToolsDeps } from '../android/adbTools';
 import { AdbToolsError } from '../android/adbToolsError';
 import {
@@ -45,6 +47,8 @@ export interface AndroidSetupEnvironment {
   exec: PowerShellExec;
   /** Runs usbipd.exe; the process boundary of the USB adapter. */
   usbipdRun: UsbipdRun;
+  /** Looks for ADB containers that may hold a phone before one is detached. */
+  docker?: DockerCli;
   /** Absent when there is no terminal to choose at. */
   ask?: (question: string) => Promise<string>;
   cwd: string;
@@ -79,6 +83,7 @@ export async function executeAndroidSetup(
   const deps = {
     exec: env.exec,
     usb,
+    docker: env.docker,
     paths: envPaths(env.cwd),
     homedir: env.homedir,
     interfaces: env.interfaces,
@@ -100,7 +105,9 @@ export async function executeAndroidSetup(
       const cleared = await clearAndroidSetup(deps, options.isolationName);
       reportCleared(env, cleared);
       const usbError = cleared.usb?.kind === 'failed' ? cleared.usb.error : undefined;
-      const failure = [cleared.ruleError, usbError].filter(Boolean).join(' ');
+      const recordError =
+        cleared.recordedPhone?.outcome === 'failed' ? cleared.recordedPhone.error : undefined;
+      const failure = [cleared.ruleError, usbError, recordError].filter(Boolean).join(' ');
       return failure === '' ? 0 : fail(failure);
     }
     const serial = options.serial ?? (await chooseUsbPhone(env, usb));
@@ -172,6 +179,24 @@ function showListing(env: AndroidSetupEnvironment, { candidates, unusable }: Usb
   }
 }
 
+/** Tells what became of a phone an earlier run-hosting left attached. */
+function reportRecordedPhone(env: AndroidSetupEnvironment, phone?: RecordedPhoneOutcome): void {
+  if (!phone) return;
+  const name = `USB phone ${phone.serial}`;
+  if (phone.outcome === 'detached') {
+    env.out(`  detached ${name} from WSL, which an earlier run-hosting had left attached.`);
+  } else if (phone.outcome === 'left alone') {
+    env.out(
+      `  ${name} was left attached to WSL: a running ADB container of another environment or host network holds it.`,
+    );
+  } else {
+    env.err(
+      `${COMMAND}: warning: could not detach ${name} from WSL, which an earlier run-hosting had left attached: ` +
+        `${phone.error}. The next run-hosting start for this host network tries again.`,
+    );
+  }
+}
+
 function reportAssigned(env: AndroidSetupEnvironment, result: AssignDeviceResult): void {
   const device = describeAssignedDevice(result.assignment.device);
   const messages = {
@@ -183,6 +208,7 @@ function reportAssigned(env: AndroidSetupEnvironment, result: AssignDeviceResult
   };
   env.out(`${COMMAND}: ${messages[result.change]}`);
   env.out(`  The host firewall admits guests to ${result.hostIp}:${ADB_SSH_PORT}.`);
+  reportRecordedPhone(env, result.recordedPhone);
   const usb = result.usb;
   if (!usb) return;
   env.out(
@@ -213,6 +239,7 @@ function reportCleared(env: AndroidSetupEnvironment, result: ClearAndroidSetupRe
   env.out(
     `${COMMAND}: ${result.assignmentRemoved ? 'cleared the assignment and its keys.' : 'no assignment was saved.'}`,
   );
+  reportRecordedPhone(env, result.recordedPhone);
   if (result.usb?.kind === 'unbound') {
     env.out(
       result.usb.removed > 0
@@ -295,6 +322,7 @@ export function registerAndroidSetup(program: Command): void {
       process.exitCode = await executeAndroidSetup(options, {
         exec: createRealPowerShellExec(),
         usbipdRun: realUsbipdRun,
+        docker: realDockerCli,
         ask: process.stdin.isTTY ? (question) => promptText(question) : undefined,
         cwd: process.cwd(),
         homedir: homedir(),

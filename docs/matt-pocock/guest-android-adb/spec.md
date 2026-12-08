@@ -145,18 +145,18 @@ Unplugging the phone cuts device access immediately. Stopping `run-hosting` clos
 
 One new module owns the ADB container, the relay, the SSH listener, and USB attachment. `run-hosting` starts it, gives it the assignment and Internal-switch address, prints the states it reports, and closes it. Everything below stays behind that interface.
 
-- **Configuration errors stop startup. Runtime faults do not (startup rule new).** A missing assignment, missing offline confirmation, missing or wrongly scoped firewall rule, or missing `usbipd-win` makes `run-hosting --android` refuse to start. After startup, no ADB condition ends hosting. This is a deliberate exception to the existing rule that a failed owned service tears down the rest.
+- **Configuration errors stop startup. Runtime faults do not (startup rule new).** A missing assignment, missing offline confirmation, missing or wrongly scoped firewall rule, missing ADB image (the refusal names the exact `android-setup` command, with `--isolation-name` when one is used), or missing `usbipd-win` makes `run-hosting --android` refuse to start. After startup, no ADB condition ends hosting. This is a deliberate exception to the existing rule that a failed owned service tears down the rest.
 - **Errors are contained (new).** `run-hosting` exits on any uncaught exception. The SSH listener parses bytes from an untrusted guest in that same process, so every connection, channel, and child-process error must be handled inside the module.
 - **States.** The module reports `waiting for phone`, `phone unverified`, `awaiting authorization`, `ready`, `service failed, retrying`, and `service stopped`. Each change prints one line naming the assignment and the next action. Repeats are not printed.
 - **Retries (values new).** Up to 5 consecutive restarts with increasing delay, then `service stopped` until hosting restarts with a fresh opt-in. The count resets after 5 minutes in `ready`. An absent or unapproved phone never uses the budget. A guest can use it up with `adb kill-server`, which ends ADB access for its Internal switch and nothing else.
 - **Shutdown.** Closing the module closes active forwards and the listener, removes the container, and detaches the phone. This differs from Envoy, whose container is left running after Ctrl-C. The ADB container has no Docker restart policy.
-- **Stale cleanup (new).** Every `run-hosting` start, with or without `--android`, removes a leftover susentorno ADB container and detaches the phone it was using. The container carries the existing environment label plus the assigned serial, so cleanup can identify both.
+- **Stale cleanup (new).** Every `run-hosting` start, with or without `--android`, removes a leftover susentorno ADB container and detaches the phone it was using. The container carries the existing environment label plus the assigned serial, so cleanup can identify both. **(review fix)** A run killed after `usbipd attach` but before the container exists leaves no label, so before each attach the module also writes a small attachment record for the environment and isolation name, in `android/attached` beside the assignment directory. It holds the serial only, never a bus ID or node, and is removed only once the detach is confirmed. Cleanup uses the labels and the record, keeps the record if the detach fails so the next start retries, and treats a damaged record as none. An assignment is not evidence of a leftover, and a live ADB container of another environment or isolation name that holds the same serial means the phone is left alone. `android-setup --clear` and replacing a phone detach the recorded phone on the same terms.
 
 ### USB attachment (ticket 03)
 
 - `usbipd-win` attaches the phone to WSL 2. Binding needs elevation and happens in `android-setup`. Attaching does not, and happens in `run-hosting`.
-- Each attachment follows the same sequence: find the one Windows device with the assigned serial, attach it, read the serial of the resulting Linux device, resolve its current node, then create a container granted that single node. Any mismatch or ambiguity detaches the device and reports `phone unverified`.
-- Bus IDs and device nodes are locators for the current attachment and are never saved. A disconnect or reset discards the container and its grant.
+- Each attachment follows the same sequence: find the one Windows device with the assigned serial, attach it, read the serial of the resulting Linux device, resolve its current node, then create a container granted that single node. Any mismatch or ambiguity detaches the device and reports `phone unverified`. The attempt also keeps the bus ID it attached, in memory only, and a rejected device is detached from that bus ID as well, so a different device swapped in between lookup and attach does not stay attached to WSL. No other device is touched.
+- Bus IDs and device nodes are locators for the current attachment and are never saved. A disconnect discards the container and its grant, and so does a reset that re-enumerates the device. Linux re-enumerates a device whose descriptors or serial changed across a reset, which gives it a new node, and the watcher then discards the container. An in-place reset that leaves them unchanged keeps the same verified device, node and container.
 - **(new)** The module does its own reattachment. It does not use `usbipd`'s auto-attach, which would skip the identity check.
 - **USB/IP exposure.** The `usbipd-win` installer opens its port to local subnets, which includes the Internal switch. `android-setup` narrows that rule to the WSL path. **(new)** Because an upgrade or reinstall may restore the broad rule, every `--android` start checks it again and refuses to start if it is too wide.
 
@@ -206,9 +206,11 @@ One new module owns the ADB container, the relay, the SSH listener, and USB atta
 | --- | --- | --- |
 | ADB off or endpoint unreachable | Launcher: cannot reach the ADB service | Check the environment, isolation name, and `--android`, then rerun the launcher |
 | Guest port in use | Launcher: names the port | Free the port, then rerun |
-| Phone missing or unverified | Hosting: names the assignment | Reconnect the assigned phone and unlock it if needed |
+| Phone missing or unverified | Hosting: names the assignment. The reason says what was seen, and does not say to rerun anything | Reconnect the assigned phone and unlock it if needed |
+| Phone connected but not bound to USB/IP | Hosting: waiting for phone, naming `android-setup` | Run `android-setup`. Access then returns by itself |
 | Phone awaiting approval | Hosting: awaiting authorization. Guest: `unauthorized` | Unlock the phone and approve the key |
-| Service stopped after retries | Hosting: names the failing component | Fix it, then restart hosting with a fresh opt-in |
+| Service stopped after retries | Hosting: names the failing component and the last error | Fix it, then restart hosting with a fresh opt-in |
+| ADB image missing at startup, or lost during a run | Startup refusal, or `service stopped` at once, naming `android-setup` with `--isolation-name` | Run the command it names, then start hosting |
 
 ### `android-check` (ticket 07)
 

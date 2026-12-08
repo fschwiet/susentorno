@@ -81,3 +81,7 @@ All from `src/android/usbipd.ts`.
 ### Verification
 
 After the last code edit, run in sequence: `pnpm format:check`, `pnpm lint` and `pnpm typecheck` clean; `pnpm test:unit` 154 files, 1805 tests passed (1736 at the start); `pnpm build`; `pnpm test:cli` 87 passed, 1 skipped (the optional `jq`-less case); `pnpm test:host-network` 8 passed; `pnpm test:proxy-stack` 88 passed. The guest tier was not run. An earlier `cli` run failed once on the missing-executable problem described under Design, found by the existing test of `--clear` with a saved USB assignment, and was fixed before the final run.
+
+### Review fixes (2026-12-08)
+
+`android-setup --clear` and replacing the assigned phone now detach a phone that an earlier `run-hosting` recorded as attached, on the same terms as stale cleanup (the record is kept if the detach fails, and a phone held by a live ADB container of another environment is left alone). `--clear` does this before the unbind and exits 1 if the detach failed. A rerun for the same phone leaves the record for the next hosting start. The attachment record lives beside the assignment directory, so `--clear` does not delete it unseen. `sameSerial` is used for the previous-phone comparison.

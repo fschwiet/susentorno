@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { startAdbServer } from '../../../src/android/adbServer';
 import { androidAssignmentFile, saveAndroidAssignment } from '../../../src/android/assignment';
+import { AdbImageMissingError } from '../../../src/android/adbToolsError';
 import { DeviceUnavailableError } from '../../../src/android/deviceTransport';
 import type { DockerResult } from '../../../src/android/dockerCli';
 import { envPaths, type EnvPaths } from '../../../src/envPaths';
@@ -77,10 +78,18 @@ describe('an ADB server that does not start', () => {
     expect(error.message).toMatch(/could not remove the ADB container .*the daemon is not running/);
   });
 
-  it('names the image when it is missing, and the key files when they cannot be written', async () => {
-    answers.image = () => failed('No such image');
-    expect((await startFailure()).message).toContain('the ADB image');
+  it('names the action when the image is missing, and the key files when they cannot be written', async () => {
+    answers.image = () => failed('Error: No such image: susentorno-adb:1');
+    const missing = await startFailure();
+    expect(missing).toBeInstanceOf(AdbImageMissingError);
+    expect(missing.message).toContain("Run 'susentorno android-setup --isolation-name test'");
     expect(released).toBe(0);
+
+    // Docker being unable to say is not the same as the image being gone.
+    answers.image = () => failed('Cannot connect to the Docker daemon');
+    const unknown = await startFailure();
+    expect(unknown).not.toBeInstanceOf(AdbImageMissingError);
+    expect(unknown.message).toContain('Cannot connect to the Docker daemon');
 
     answers = {};
     writeFileSync(join(dirname(androidAssignmentFile(paths, 'test')), 'adb-key'), 'in the way');

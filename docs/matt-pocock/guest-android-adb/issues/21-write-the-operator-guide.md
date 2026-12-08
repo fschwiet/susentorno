@@ -34,3 +34,7 @@ Found and not changed:
 - After an update, the missing ADB image is reported as `service failed, retrying`, whose next action says `No action is needed yet`. The reason (`the ADB image ... is not available ... rerun 'susentorno android-setup'`) needs action, the retries are wasted, and it omits `--isolation-name`.
 - Retiring a guest's ADB files needs a full `setup-guest-windows` replay. `android-setup-guest` refuses without an assignment.
 - `awaiting authorization` is a `FAIL` in `android-check`, though it is expected before the first approval.
+
+### Review fixes (2026-12-08)
+
+[setup-android.md](../../../../setup-android.md) now matches the changed messages: the not-bound reason and action, the failing component in `service stopped`, the image refusal at startup and during a run, the attachment record and what `--clear` does with it. The "then rerun" and "no failing component" and "image reported as retrying" caveats recorded above no longer apply. The docs test also compared its fragments with a regular expression that replaced the letter `s` rather than whitespace, which is fixed.

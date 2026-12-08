@@ -11,6 +11,7 @@ import { HostNetworkError } from '../hostNetwork/hostNetworkError';
 import { createHostNetworkHint, resolveHostNetworkNames } from '../hostNetwork/hostNetworkNames';
 import { resolveIsolationNetwork } from '../runHosting/isolationNetwork';
 import { getDedicatedNodePath } from '../runHosting/relaunchViaDedicatedNode';
+import { releaseRecordedPhone, type RecordedPhoneRelease } from './adbContainers';
 import {
   AndroidAssignmentError,
   clearAndroidAssignment,
@@ -19,6 +20,9 @@ import {
   type AssignedDevice,
   type SavedAssignment,
 } from './assignment';
+import { readAttachmentRecord } from './attachmentRecord';
+import type { DockerCli } from './dockerCli';
+import { detachAssignedPhone } from './usbTransport';
 import {
   checkUsbipExposure,
   findHostAdbProcesses,
@@ -38,6 +42,45 @@ export interface AndroidSetupDeps {
   interfaces?: NodeJS.Dict<NetworkInterfaceInfo[]>;
   /** The only way this module reaches usbipd-win; see usbipd.ts. */
   usb: Usbipd;
+  /**
+   * Where live ADB containers are looked for before a phone left attached by an earlier
+   * run is detached. Without it, such a phone is left to the next run-hosting start.
+   */
+  docker?: DockerCli;
+}
+
+/** What became of the phone an earlier run-hosting recorded as attached. */
+export interface RecordedPhoneOutcome {
+  serial: string;
+  outcome: RecordedPhoneRelease['outcome'] | 'failed';
+  /** Set when the phone could not be detached. Its record is kept for the next run-hosting. */
+  error?: string;
+}
+
+/**
+ * Detaches the phone this environment's attachment record names, unless `keep` is that
+ * phone (the same one is being assigned again, so the next run-hosting start deals with it).
+ */
+async function releaseRecordedPhoneFor(
+  deps: AndroidSetupDeps,
+  isolationName: string | undefined,
+  keep?: string,
+): Promise<RecordedPhoneOutcome | undefined> {
+  if (!deps.docker) return undefined;
+  const serial = readAttachmentRecord(deps.paths, isolationName);
+  if (serial === undefined || (keep !== undefined && sameSerial(serial, keep))) return undefined;
+  try {
+    const released = await releaseRecordedPhone(deps.paths, isolationName, deps.docker, (phone) =>
+      detachAssignedPhone(deps.usb, phone),
+    );
+    return released && { ...released };
+  } catch (error) {
+    return {
+      serial,
+      outcome: 'failed',
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
 }
 
 export interface AssignDeviceDeps extends AndroidSetupDeps {
@@ -63,6 +106,8 @@ export interface UsbAssignOutcome {
 export interface AssignDeviceResult extends SavedAssignment {
   hostIp: string;
   usb?: UsbAssignOutcome;
+  /** Present when an earlier run-hosting had recorded a different phone as attached. */
+  recordedPhone?: RecordedPhoneOutcome;
 }
 
 /**
@@ -74,6 +119,21 @@ export interface AssignDeviceResult extends SavedAssignment {
  * saves nothing and never leaves the new phone bound without saying so.
  */
 export async function assignAndroidDevice(
+  deps: AssignDeviceDeps,
+  isolationName: string | undefined,
+  device: AssignedDevice,
+): Promise<AssignDeviceResult> {
+  const assigned = await assignDevice(deps, isolationName, device);
+  // After the new assignment is saved: a phone this replaced may have been left attached.
+  const recordedPhone = await releaseRecordedPhoneFor(
+    deps,
+    isolationName,
+    device.kind === 'usb' ? device.serial : undefined,
+  );
+  return recordedPhone ? { ...assigned, recordedPhone } : assigned;
+}
+
+async function assignDevice(
   deps: AssignDeviceDeps,
   isolationName: string | undefined,
   device: AssignedDevice,
@@ -207,6 +267,8 @@ export interface ClearAndroidSetupResult {
   endpoint: AdbEndpointState;
   /** Present when the assignment was a USB phone, or could not be read. */
   usb?: ClearUsbOutcome;
+  /** Present when an earlier run-hosting had recorded a phone as attached. */
+  recordedPhone?: RecordedPhoneOutcome;
 }
 
 export type ClearUsbOutcome =
@@ -220,6 +282,8 @@ export async function clearAndroidSetup(
   isolationName: string | undefined,
 ): Promise<ClearAndroidSetupResult> {
   const network = resolveIsolationNetwork(isolationName, deps.interfaces);
+  // Before the unbind, which an attached phone would not survive, and whatever the assignment says.
+  const recordedPhone = await releaseRecordedPhoneFor(deps, isolationName);
   const usb = await unbindAssignedPhone(deps, isolationName);
   let ruleError: string | undefined;
   try {
@@ -230,7 +294,7 @@ export async function clearAndroidSetup(
   }
   const assignmentRemoved = clearAndroidAssignment(deps.paths, isolationName);
   const endpoint = await queryAdbEndpoint(deps.exec, network.found ? network.address : undefined);
-  return { assignmentRemoved, ruleError, endpoint, usb };
+  return { assignmentRemoved, ruleError, endpoint, usb, recordedPhone };
 }
 
 /**

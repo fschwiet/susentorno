@@ -1,9 +1,20 @@
-import { describe, expect, it } from 'vitest';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   adbContainerLabels,
   findAdbContainers,
+  releaseRecordedPhone,
   removeLeftoverAdbContainers,
 } from '../../../src/android/adbContainers';
+import {
+  attachmentRecordFile,
+  readAttachmentRecord,
+  saveAttachmentRecord,
+} from '../../../src/android/attachmentRecord';
+import { saveAndroidAssignment } from '../../../src/android/assignment';
+import { writeFileSync } from 'node:fs';
 import type { DockerResult } from '../../../src/android/dockerCli';
 import { envPaths } from '../../../src/envPaths';
 
@@ -22,6 +33,8 @@ function fakeDocker(containers: Record<string, Record<string, string>>) {
     left: () => [...left.keys()],
     /** The device nodes each container was granted. */
     devices: {} as Record<string, string[]>,
+    /** The Docker status of each container, such as `exited`; absent means running. */
+    status: {} as Record<string, string>,
     /** Further HostConfig fields as docker inspect reports them, by container. */
     hostConfig: {} as Record<string, Record<string, unknown>>,
     /** Replaces the answer to one subcommand. */
@@ -39,6 +52,7 @@ function fakeDocker(containers: Record<string, Record<string, string>>) {
           found.map((id) => ({
             Id: id,
             Config: { Labels: left.get(id) },
+            State: { Status: fake.status[id] ?? 'running' },
             HostConfig: {
               Devices: (fake.devices[id] ?? []).map((node) => ({ PathOnHost: node })),
               ...fake.hostConfig[id],
@@ -195,5 +209,182 @@ describe('finding the ADB containers of an environment', () => {
   it('reports none granted for a container with no device', async () => {
     const { docker } = fakeDocker({ emulator: adbContainerLabels(HERE, 'test', EMULATOR) });
     expect((await findAdbContainers(HERE, 'test', docker))[0].grantedNodes).toEqual([]);
+  });
+});
+
+describe('detaching a phone that a killed run recorded', () => {
+  let cwd: string;
+  let paths: ReturnType<typeof envPaths>;
+  let detached: string[];
+  const detach = async (serial: string) => void detached.push(serial);
+  const hosted = () => readAttachmentRecord(paths, 'test');
+
+  beforeEach(() => {
+    cwd = mkdtempSync(join(tmpdir(), 'susentorno-adb-record-'));
+    paths = envPaths(cwd);
+    mkdirSync(paths.root);
+    detached = [];
+  });
+  afterEach(() => rmSync(cwd, { recursive: true, force: true }));
+
+  it('detaches it when the run was killed before the container existed, then forgets it', async () => {
+    saveAttachmentRecord(paths, 'test', 'SERIAL1');
+    const { docker } = fakeDocker({});
+    await removeLeftoverAdbContainers(paths, 'test', docker, detach);
+    expect(detached).toEqual(['SERIAL1']);
+    expect(hosted()).toBeUndefined();
+  });
+
+  it('keeps the record when the detach fails, and tries again at the next start', async () => {
+    saveAttachmentRecord(paths, 'test', 'SERIAL1');
+    const { docker } = fakeDocker({ phone: adbContainerLabels(paths, 'test', PHONE) });
+    await expect(
+      removeLeftoverAdbContainers(paths, 'test', docker, async () => {
+        throw new Error('could not detach the phone');
+      }),
+    ).rejects.toThrow('could not detach the phone');
+    expect(hosted()).toBe('SERIAL1');
+
+    await removeLeftoverAdbContainers(paths, 'test', docker, detach);
+    expect(detached).toEqual(['SERIAL1']);
+    expect(hosted()).toBeUndefined();
+  });
+
+  it('detaches a phone once when both the record and a container name it', async () => {
+    saveAttachmentRecord(paths, 'test', 'serial1');
+    const { docker, left } = fakeDocker({ phone: adbContainerLabels(paths, 'test', PHONE) });
+    await removeLeftoverAdbContainers(paths, 'test', docker, detach);
+    expect(left()).toEqual([]);
+    expect(detached).toEqual(['SERIAL1']);
+    expect(hosted()).toBeUndefined();
+  });
+
+  it('detaches a recorded phone other than the one a container served', async () => {
+    saveAttachmentRecord(paths, 'test', 'OTHER9');
+    const { docker } = fakeDocker({ phone: adbContainerLabels(paths, 'test', PHONE) });
+    await removeLeftoverAdbContainers(paths, 'test', docker, detach);
+    expect(detached.sort()).toEqual(['OTHER9', 'SERIAL1']);
+    expect(hosted()).toBeUndefined();
+  });
+
+  it('removes every container before it detaches anything, and one failure does not hide the rest', async () => {
+    saveAttachmentRecord(paths, 'test', 'OTHER9');
+    const fake = fakeDocker({
+      first: adbContainerLabels(paths, 'test', PHONE),
+      second: adbContainerLabels(paths, 'test', { kind: 'usb', serial: 'THIRD3' }),
+    });
+    await expect(
+      removeLeftoverAdbContainers(paths, 'test', fake.docker, async (serial) => {
+        detached.push(serial);
+        if (serial === 'SERIAL1') throw new Error('could not detach SERIAL1');
+      }),
+    ).rejects.toThrow('could not detach SERIAL1');
+    expect(fake.left()).toEqual([]);
+    expect(detached.sort()).toEqual(['OTHER9', 'SERIAL1', 'THIRD3']);
+    // The one that failed was not recorded, and the one that was is gone.
+    expect(hosted()).toBeUndefined();
+  });
+
+  it('never treats an assignment as evidence of a leftover', async () => {
+    saveAndroidAssignment(paths, 'test', PHONE);
+    const { docker } = fakeDocker({});
+    await removeLeftoverAdbContainers(paths, 'test', docker, detach);
+    expect(detached).toEqual([]);
+  });
+
+  it.each([
+    ['another environment', () => ELSEWHERE],
+    ['another isolation name of this environment', () => paths],
+  ])('leaves a phone alone while a live container of %s holds it', async (_case, whose) => {
+    saveAttachmentRecord(paths, 'test', 'SERIAL1');
+    const labels = adbContainerLabels(whose(), whose() === paths ? 'other' : 'test', PHONE);
+    const { docker, left } = fakeDocker({ theirs: labels });
+    await removeLeftoverAdbContainers(paths, 'test', docker, detach);
+    expect(detached).toEqual([]);
+    expect(left()).toEqual(['theirs']);
+    // The record is no longer evidence of anything, since someone else has attached it since.
+    expect(hosted()).toBeUndefined();
+  });
+
+  it('leaves a phone alone that only the labels of our own container name, if another live one holds it', async () => {
+    const { docker } = fakeDocker({
+      own: adbContainerLabels(paths, 'test', PHONE),
+      theirs: adbContainerLabels(ELSEWHERE, 'test', PHONE),
+    });
+    await removeLeftoverAdbContainers(paths, 'test', docker, detach);
+    expect(detached).toEqual([]);
+  });
+
+  it.each(['exited', 'dead', 'created'])(
+    'detaches a phone that a container of another environment held while it was %s',
+    async (status) => {
+      saveAttachmentRecord(paths, 'test', 'SERIAL1');
+      const fake = fakeDocker({ theirs: adbContainerLabels(ELSEWHERE, 'test', PHONE) });
+      fake.status.theirs = status;
+      await removeLeftoverAdbContainers(paths, 'test', fake.docker, detach);
+      expect(detached).toEqual(['SERIAL1']);
+    },
+  );
+
+  it('is not held back by a live container of another environment that holds a different phone', async () => {
+    saveAttachmentRecord(paths, 'test', 'SERIAL1');
+    const { docker } = fakeDocker({
+      theirs: adbContainerLabels(ELSEWHERE, 'test', { kind: 'usb', serial: 'OTHER9' }),
+    });
+    await removeLeftoverAdbContainers(paths, 'test', docker, detach);
+    expect(detached).toEqual(['SERIAL1']);
+  });
+
+  it.each([
+    ['not JSON', 'not json'],
+    ['an unsafe serial', '{"serial":"A B&calc"}'],
+  ])('is not stopped by a damaged record: %s', async (_case, text) => {
+    saveAttachmentRecord(paths, 'test', 'SERIAL1');
+    writeFileSync(attachmentRecordFile(paths, 'test'), text);
+    const { docker } = fakeDocker({});
+    await removeLeftoverAdbContainers(paths, 'test', docker, detach);
+    expect(detached).toEqual([]);
+  });
+
+  it('keeps a record when it is not given a way to detach, as the test sweep is not', async () => {
+    saveAttachmentRecord(paths, 'test', 'SERIAL1');
+    await removeLeftoverAdbContainers(paths, 'test', fakeDocker({}).docker);
+    expect(hosted()).toBe('SERIAL1');
+  });
+
+  describe('for android-setup, which retires or replaces an assignment', () => {
+    it('reports nothing when there is no record', async () => {
+      expect(await releaseRecordedPhone(paths, 'test', fakeDocker({}).docker, detach)).toBe(
+        undefined,
+      );
+      expect(detached).toEqual([]);
+    });
+
+    it('detaches the recorded phone and forgets it', async () => {
+      saveAttachmentRecord(paths, 'test', 'SERIAL1');
+      const result = await releaseRecordedPhone(paths, 'test', fakeDocker({}).docker, detach);
+      expect(result).toEqual({ serial: 'SERIAL1', outcome: 'detached' });
+      expect(detached).toEqual(['SERIAL1']);
+      expect(hosted()).toBeUndefined();
+    });
+
+    it('leaves a phone alone that a live container of another environment holds', async () => {
+      saveAttachmentRecord(paths, 'test', 'SERIAL1');
+      const { docker } = fakeDocker({ theirs: adbContainerLabels(ELSEWHERE, 'test', PHONE) });
+      const result = await releaseRecordedPhone(paths, 'test', docker, detach);
+      expect(result).toEqual({ serial: 'SERIAL1', outcome: 'left alone' });
+      expect(detached).toEqual([]);
+      expect(hosted()).toBeUndefined();
+    });
+
+    it('keeps the record, and throws, when the detach fails', async () => {
+      saveAttachmentRecord(paths, 'test', 'SERIAL1');
+      await expect(
+        releaseRecordedPhone(paths, 'test', fakeDocker({}).docker, async () => {
+          throw new Error('could not detach');
+        }),
+      ).rejects.toThrow('could not detach');
+      expect(hosted()).toBe('SERIAL1');
+    });
   });
 });

@@ -12,8 +12,11 @@ import {
   type AndroidAssignment,
   type AssignedDevice,
 } from './assignment';
+import { requireAdbImage } from './adbTools';
+import { realDockerCli, type DockerCli } from './dockerCli';
 import type { DeviceTransport } from './deviceTransport';
 import { createEmulatorTransport } from './emulatorTransport';
+import { attachmentRecordFor } from './attachmentRecord';
 import { createUsbLinuxSide } from './usbLinux';
 import { createUsbTransport } from './usbTransport';
 import {
@@ -42,6 +45,8 @@ export interface AdbOptInDeps {
   exec: PowerShellExec;
   /** Absent when there is no terminal to ask at. */
   ask: ((question: string) => Promise<string>) | undefined;
+  /** Where the ADB image is looked for. Defaults to this host's Docker. */
+  docker?: DockerCli;
   /** The only way a USB assignment reaches usbipd-win. Defaults to this host's. */
   usb?: Usbipd;
   /** Where the WSL network is found. Defaults to this host's. */
@@ -60,7 +65,13 @@ export interface AdbOptIn {
  */
 export async function confirmAdbOptIn(
   { paths, isolationName, network, homedir, phoneOffline }: AdbOptInOptions,
-  { exec, ask, usb = createUsbipd(realUsbipdRun), interfaces }: AdbOptInDeps,
+  {
+    exec,
+    ask,
+    docker = realDockerCli,
+    usb = createUsbipd(realUsbipdRun),
+    interfaces,
+  }: AdbOptInDeps,
 ): Promise<AdbOptIn> {
   const flag = isolationName === undefined ? '' : ` --isolation-name ${isolationName}`;
   const setup = `'susentorno android-setup${flag}'`;
@@ -73,6 +84,7 @@ export async function confirmAdbOptIn(
   }
   const device = describeAssignedDevice(assignment.device);
   const transport = await createTransport(
+    paths,
     assignment.device,
     isolationName,
     { exec, usb, interfaces },
@@ -103,6 +115,15 @@ export async function confirmAdbOptIn(
     );
   }
 
+  try {
+    await requireAdbImage(docker, isolationName);
+  } catch (error) {
+    // Docker is needed to host at all, so one that cannot answer refuses here as well.
+    throw new AdbOptInError(error instanceof Error ? error.message : String(error), {
+      cause: error,
+    });
+  }
+
   if (!phoneOffline && !(await confirmOffline(ask!, device))) {
     throw new AdbOptInError(
       `not confirmed that the ${device} is offline. Take it offline, then start again, ` +
@@ -130,6 +151,7 @@ function readAssignment(
  * An emulator skips both. Nothing is attached or changed here.
  */
 async function createTransport(
+  paths: EnvPaths,
   device: AssignedDevice,
   isolationName: string | undefined,
   {
@@ -161,6 +183,7 @@ async function createTransport(
     isolationName,
     usb,
     linux: createUsbLinuxSide(),
+    record: attachmentRecordFor(paths, isolationName),
   });
 }
 
