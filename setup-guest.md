@@ -242,7 +242,7 @@ Each phase is announced as `setup-guest-windows: <phase> <description>...`, and 
 | Phase | What happens |
 | --- | --- |
 | H1 | Host prerequisites, then the VM name and share name prompts |
-| H2 | Host checks (VM, adapter, switches, SMB share, `run-hosting` listeners) and the generated step plans |
+| H2 | Host checks (VM, adapter, switches, SMB share, `run-hosting` listeners), the generated step plans, and the environment's saved Android assignment and the pinned ADB client it needs |
 | H3 | Guest username and password prompts |
 | G1 | Reconcile the VM to the Default Switch and start it |
 | G2 | Wait for PowerShell Direct and authenticate |
@@ -257,7 +257,10 @@ Each phase is announced as `setup-guest-windows: <phase> <description>...`, and 
 | G11 | Prove the isolated network: a lease from `run-hosting` with the host as gateway, working DNS through the host, and a TCP connection to the proxy stack |
 | G12 | Verify UNC access to the share at the Internal-switch host address |
 | G13 | Run every post-isolation step |
-| G14 | Success summary |
+| G14 | ADB access: provision the guest when the environment has an assignment for the isolation name, otherwise remove any ADB access an earlier run left |
+| G15 | Success summary |
+
+**ADB access (G14).** G14 acts only on the guest user account's `susentorno-adb` folder, through the same PowerShell Direct connection. With an assignment from `susentorno android-setup` for the selected isolation name, it installs the pinned `adb.exe` client, the launcher, the forwarding key, and the endpoint settings; files that already match are not sent again. It does not need ADB to be enabled in this run, or the phone to be connected: if no `run-hosting --android` is serving the assignment, G14 says so and names the command that enables it. Without an assignment, it closes any running tunnel and removes the folder and key that an earlier run installed, saying so only if it removed something. A saved assignment that cannot be read is never treated as no assignment: the command fails in H2, before any password prompt, with the `susentorno android-setup --clear` command that fixes it. The guest needs the Windows OpenSSH client, which an isolated guest cannot install; a failure says how to add it. Failures in G14 are classified `adb-guest`, `adb-client`, or `adb-assignment`, and a rerun converges. `susentorno android-setup-guest` provisions a guest that is already isolated without a full replay.
 
 Fixed limits apply, and none of them has a flag: PowerShell Direct readiness 5 minutes, each share operation 1 minute, each step 30 minutes, isolated-network readiness 3 minutes, and a graceful stop about 3 minutes plus 60 seconds to confirm `Off`. The guest is never force-stopped, and the command never reboots it.
 
@@ -312,6 +315,7 @@ As a rule of thumb for where the guest is left:
 | G8, G9 | VM on the Default Switch, `Off`, or already on the Internal switch; the Internal-switch credential, unproven until G12, is removed. |
 | G10 to G12 | VM `Running` on the Internal switch; the Default-Switch credential is kept, and the Internal-switch credential is removed unless verified. |
 | G13 | VM `Running` on the Internal switch; both credentials kept. |
+| G14 | VM `Running` on the Internal switch; both credentials kept; every post-isolation step has run. ADB access in the guest is as it was before the phase, or partly installed or removed (the private key goes last when provisioning, so a failure before it leaves no new credential). |
 
 In every case the fix is the same: correct the reported problem and rerun.
 

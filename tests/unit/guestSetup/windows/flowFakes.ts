@@ -19,7 +19,13 @@ import {
   ISOLATED_PROBE_HEADER,
   type IsolatedProbeFacts,
 } from '../../../../src/guestSetup/windows/isolatedReadiness';
-import type { WindowsSetupClock } from '../../../../src/guestSetup/windows/setupFlow';
+import type { AdbServiceState } from '../../../../src/android/adbEndpoint';
+import type { AndroidAssignment } from '../../../../src/android/assignment';
+import { generateSshKeyPair } from '../../../../src/android/sshKeyPair';
+import type {
+  WindowsSetupAdb,
+  WindowsSetupClock,
+} from '../../../../src/guestSetup/windows/setupFlow';
 import type { GuestScript } from '../../../../src/guestSetup/listScripts';
 import type {
   WindowsStepPlanResult,
@@ -482,4 +488,70 @@ export function stepLocationOf(script: string): { hostIp: string; directory: str
   if (!dir) return undefined;
   const parts = Buffer.from(dir, 'base64').toString('utf8').split('\\').filter(Boolean);
   return { hostIp: parts[0], directory: parts[2] };
+}
+
+/** An assignment with real SSH keys, so tests can look for the private ones in output. */
+export const FLOW_ASSIGNMENT: AndroidAssignment = {
+  device: { kind: 'emulator', host: '127.0.0.1', port: 5557 },
+  sshHostKey: generateSshKeyPair('flow-host'),
+  forwardingKey: generateSshKeyPair('flow-forwarding'),
+  adbKey: { privateKey: 'adb-private-key-material', publicKey: 'adb-public-key-material' },
+};
+
+export interface FakeAdb extends WindowsSetupAdb {
+  /** What G14 asked the guest to do, in order. */
+  calls: string[];
+  /** The options of each provisioning call. */
+  provisioned: Parameters<WindowsSetupAdb['provision']>[1][];
+  /** The signal each removal was given. */
+  removalSignals: (AbortSignal | undefined)[];
+}
+
+/**
+ * G14's collaborators: by default no assignment, nothing in the guest to remove, and no
+ * hosting. A behavior that is a function runs when called, so a test can fail or hang it.
+ */
+export function fakeAdb(
+  options: {
+    assignment?: AndroidAssignment | null | Error;
+    clientFiles?: () => Promise<{ name: string; data: Uint8Array; sha256: string }[]>;
+    service?: AdbServiceState;
+    provision?: (options: Parameters<WindowsSetupAdb['provision']>[1]) => Promise<void>;
+    remove?: (signal?: AbortSignal) => Promise<{ removed: boolean }>;
+  } = {},
+): FakeAdb {
+  const adb: FakeAdb = {
+    calls: [],
+    provisioned: [],
+    removalSignals: [],
+    enableCommand: 'susentorno run-hosting --android',
+    readAssignment: () => {
+      adb.calls.push('read-assignment');
+      const { assignment = null } = options;
+      if (assignment instanceof Error) throw assignment;
+      return assignment;
+    },
+    loadClientFiles:
+      options.clientFiles ??
+      (async () => {
+        adb.calls.push('load-client-files');
+        return [{ name: 'adb.exe', data: Buffer.from('adb'), sha256: 'unused' }];
+      }),
+    probeService: async () => {
+      adb.calls.push('probe');
+      return options.service ?? 'unreachable';
+    },
+    provision: async (_executor, provisionOptions) => {
+      adb.calls.push('provision');
+      adb.provisioned.push(provisionOptions);
+      await options.provision?.(provisionOptions);
+      return { launcherPath: 'guest-launcher' };
+    },
+    remove: async (_executor, { signal }) => {
+      adb.calls.push('remove');
+      adb.removalSignals.push(signal);
+      return options.remove ? options.remove(signal) : { removed: false };
+    },
+  };
+  return adb;
 }
