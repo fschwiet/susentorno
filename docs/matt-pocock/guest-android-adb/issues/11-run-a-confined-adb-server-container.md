@@ -4,7 +4,7 @@
 
 **Blocked by:** 09 (Save and clear an assignment with `android-setup`)
 
-**Status:** ready-for-review
+**Status:** resolved
 
 - [x] `android-setup` downloads the Windows and Linux Platform-Tools archives for one pinned release, checks both against SHA-256 digests in source, caches them in host-controlled storage, and builds the ADB image locally. It shows where to find the Android SDK license first.
 - [x] A digest mismatch or missing Docker fails setup with its fix and leaves an earlier assignment working. A rerun reuses verified archives.

@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-review
+**Status:** resolved
 
 - [x] `android-setup --emulator-endpoint <host:port>` saves an assignment for the environment and isolation name. The option is labelled "(test use only)" and rejects any endpoint that is not host loopback.
 - [x] The saved form distinguishes an emulator endpoint from a USB serial, so ticket 18 can add USB without changing its readers.

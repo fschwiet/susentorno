@@ -4,7 +4,7 @@
 
 **Blocked by:** 12 (Serve the assigned device from `run-hosting --android`)
 
-**Status:** ready-for-review
+**Status:** resolved
 
 - [x] The command takes `--vm-name`, `--guest-username`, and `--isolation-name`, and prompts for the guest password. There is no password option.
 - [x] Before the password prompt, it checks elevation, the environment, the assignment, the live endpoint, and that the VM is running with one adapter on the selected Internal switch. It never moves, stops, or starts the VM.

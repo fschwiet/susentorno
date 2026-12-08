@@ -6,7 +6,7 @@ The maintainer chose to build this before the physical checks, which replaces th
 
 **Blocked by:** 11 (Run a confined ADB server against the assigned emulator)
 
-**Status:** ready-for-review
+**Status:** resolved
 
 - [x] The command lists USB candidates and requires an explicit choice. `--serial` skips the prompt.
 - [x] A missing, duplicated, or otherwise ambiguous serial is refused, and nothing is saved.

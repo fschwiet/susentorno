@@ -4,7 +4,7 @@
 
 **Blocked by:** 14 (Provision an isolated guest and launch the tunnel)
 
-**Status:** ready-for-review
+**Status:** resolved
 
 - [x] Without the variable, the test is reported as skipped and the preflight shows the emulator prerequisite as skipped. Other guest tests are unaffected.
 - [x] With it, the fixture requires `emulator -accel-check`, a cold boot with `-accel on`, boot completion, and a host-local shell probe within a deadline. A failure is reported as an unmet prerequisite with the check output and emulator logs.

@@ -4,7 +4,7 @@
 
 **Blocked by:** 11 (Run a confined ADB server against the assigned emulator)
 
-**Status:** ready-for-review
+**Status:** resolved
 
 - [x] ADB is off unless `--android` is given. The offline confirmation is a prompt, or `--android-phone-offline`. With neither a terminal nor the flag, startup fails.
 - [x] Startup is refused with the fix named for a missing assignment, a missing or wrongly scoped firewall rule, or `--android` with `--no-forward`.

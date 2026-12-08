@@ -6,7 +6,7 @@ The maintainer chose to build this before the physical checks, which replaces th
 
 **Blocked by:** 10 (Rehearse the USB chain with a simulated device), 13 (Report ADB state and recover from faults), 18 (Assign a USB phone with `android-setup`)
 
-**Status:** ready-for-review
+**Status:** resolved
 
 - [x] Each attachment finds the one Windows device with the assigned serial, attaches it, reads the serial on the Linux side, resolves the current node, and only then creates a container granted that node.
 - [x] A mismatch or ambiguity at any step detaches the device, grants nothing, and reports `phone unverified`.
@@ -19,7 +19,7 @@ The maintainer chose to build this before the physical checks, which replaces th
 - [x] Stopping hosting detaches the phone. Stale cleanup at the next start also detaches a phone left by a killed run.
 - [x] `unit` tests cover serial match, mismatch, duplicate, and missing; unplug, reset, and reconnect with a new node; a different phone in the same port; an absent phone not using the retry budget; and detach on shutdown and stale cleanup.
 - [x] If ticket 10 produced a working simulated device, the ticket records a manual run of the Linux-side verification and single-device grant against it.
-- [ ] The opt-in emulator guest test still passes. Not run here, as instructed: the guest tier and the emulator were left for the full pipeline run. The emulator path is unchanged apart from `connect` now being awaited, which returns at once for an emulator.
+- [x] The opt-in emulator guest test still passes. It ran in the full `pnpm check` at `6ef7517`, after the review fixes: all 99 guest tests passed and none were skipped. The emulator path is unchanged apart from `connect` now being awaited, which returns at once for an emulator.
 - [x] The ticket lists every assumption that still needs a physical phone, for ticket 22.
 
 ## Comments

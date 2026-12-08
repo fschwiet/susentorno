@@ -4,7 +4,7 @@
 
 **Blocked by:** 17 (Provision ADB as part of `setup-guest-windows`), 20 (Report USB evidence with `android-check`)
 
-**Status:** ready-for-review
+**Status:** resolved
 
 - [x] The guide covers setup in this order: enable USB debugging, take the phone offline, plug it in, run `android-setup`, start hosting with opt-in, approve the key, provision the guest, run the launcher.
 - [x] It explains why USB debugging comes before `android-setup`, and why the phone must stay offline.

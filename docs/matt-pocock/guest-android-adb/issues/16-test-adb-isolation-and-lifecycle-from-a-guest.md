@@ -4,7 +4,7 @@
 
 **Blocked by:** 13 (Report ADB state and recover from faults), 15 (Test the ADB workflows from a disposable guest)
 
-**Status:** ready-for-review
+**Status:** resolved
 
 - [x] From the authorized switch, raw ADB to the SSH port, a wrong key, an SSH session, and forwarding to another destination all fail. The proxy stack still serves afterwards.
 - [x] The same guest's adapter is moved to a second test Internal switch and its attachment is confirmed. The listener is unreachable with the valid key, and that switch's host address exposes no ADB endpoint. After moving back, a connection succeeds.

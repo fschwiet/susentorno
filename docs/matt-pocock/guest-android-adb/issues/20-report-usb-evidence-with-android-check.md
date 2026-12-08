@@ -4,7 +4,7 @@
 
 **Blocked by:** 19 (Attach and verify the assigned phone while hosting)
 
-**Status:** ready-for-review
+**Status:** resolved
 
 - [x] The command checks, in order: Windows USB visibility, attachment to WSL, the current node, that the container's grant is exactly that node, the ADB authorization state, and a bounded `shell echo`.
 - [x] It uses the saved serial as the expected identity, changes nothing, and needs no elevation.

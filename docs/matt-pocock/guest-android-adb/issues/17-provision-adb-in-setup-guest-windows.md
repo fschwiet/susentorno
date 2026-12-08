@@ -4,7 +4,7 @@
 
 **Blocked by:** 14 (Provision an isolated guest and launch the tunnel)
 
-**Status:** ready-for-review
+**Status:** resolved
 
 - [x] A new phase after the post-isolation steps uses the provisioning module from ticket 14.
 - [x] With an assignment for the selected isolation name, the phase provisions the guest. It does not require ADB to be enabled in the current run, and says how to enable it if it is off.

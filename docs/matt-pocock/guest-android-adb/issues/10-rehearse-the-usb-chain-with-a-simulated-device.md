@@ -6,7 +6,7 @@ This is throwaway investigation, limited to one session. "This cannot be rehears
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-review
+**Status:** resolved
 
 Starting point: Docker Desktop's WSL 2 kernel on the development machine (`6.18.54.1`) is configured with the USB/IP virtual host controller as a loadable module. It was not loaded when checked. A small software USB/IP server presenting one device with a known serial could be attached through it. Whether the module loads and accepts such a device has not been tried.
 

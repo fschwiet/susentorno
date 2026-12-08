@@ -4,7 +4,7 @@
 
 **Blocked by:** 12 (Serve the assigned device from `run-hosting --android`)
 
-**Status:** ready-for-review
+**Status:** resolved
 
 - [x] Hosting reports the states named in the [spec](../spec.md). Each change prints one line with the assignment and the next action, and repeats are not printed. Ticket 19 adds the condition that produces `phone unverified`.
 - [x] Losing the device closes access to it. When it returns, access resumes in the same run without operator action on the host.
