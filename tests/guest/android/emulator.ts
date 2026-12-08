@@ -104,6 +104,11 @@ export async function removeAndroidEmulator(exec: PowerShellExec): Promise<void>
   await rmEnvRoot(emulatorHome);
 }
 
+/** Whether the fixture's emulator is still up, without asking it anything. */
+export async function isAndroidEmulatorRunning(exec: PowerShellExec): Promise<boolean> {
+  return (await listeningPorts(exec, [CONSOLE_PORT, ADB_PORT])).length === 2;
+}
+
 async function findFixtureProcesses(exec: PowerShellExec): Promise<number[]> {
   const { exitCode, stdout } = await exec.run(
     "$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process | Where-Object { " +

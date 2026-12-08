@@ -52,6 +52,11 @@ export interface ProxyStackOptions {
   extraArgs?: string[];
   /** Runs once the environment exists and before run-hosting starts. */
   beforeHosting?: () => Promise<void>;
+  /**
+   * Starts run-hosting again in the environment an earlier start made, with everything
+   * saved in it, such as an Android assignment. Without it the environment is always new.
+   */
+  reuseEnvironment?: boolean;
 }
 
 /**
@@ -74,6 +79,45 @@ export function buildGatewayPortEnv(options: ProxyStackOptions): NodeJS.ProcessE
   return options.forward
     ? {}
     : { ENVOY_HTTP_PORT: String(HTTP_PORT), ENVOY_HTTPS_PORT: String(HTTPS_PORT) };
+}
+
+const credentialsPath = join(envRoot, 'run-hosting-credentials.json');
+const codexCredentialsPath = join(envRoot, 'run-hosting-auth.json');
+
+function buildHostingArgs(options: ProxyStackOptions, upstreamPort: number): string[] {
+  return [
+    cliPath,
+    'run-hosting',
+    '--no-refresh',
+    ...buildForwardArgs(options),
+    '--credentials',
+    credentialsPath,
+    '--codex-credentials',
+    codexCredentialsPath,
+    '--upstream-override',
+    `api.anthropic.com=host.docker.internal:${upstreamPort}`,
+    '--upstream-override',
+    `auth-candidate.test=host.docker.internal:${upstreamPort}`,
+    ...(options.extraArgs ?? []),
+  ];
+}
+
+/**
+ * Runs run-hosting in the environment an earlier start made, for a start that is
+ * expected to be refused. Returns once it has exited, with everything it printed.
+ */
+export async function runHostingToExit(
+  options: ProxyStackOptions,
+): Promise<{ exitCode: number | undefined; output: string }> {
+  const result = await execa('node', buildHostingArgs(options, 1), {
+    cwd: envParent,
+    env: { ...process.env, ...buildGatewayPortEnv(options) },
+    all: true,
+    reject: false,
+    timeout: 120_000,
+    input: '',
+  });
+  return { exitCode: result.exitCode, output: result.all ?? '' };
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -169,57 +213,43 @@ async function startWithUpstream(
   const proxyDir = join(envRoot, 'proxy');
   const composeEnv = { ...process.env, ...buildGatewayPortEnv(options) };
 
-  // Fresh environment per run: environments are rebuilt from scratch, never migrated.
-  mkdirSync(envParent, { recursive: true });
-  await rmEnvRoot(envRoot);
-  await execa(
-    'node',
-    [cliPath, 'init', '--credentials', credentialsFixture, '--codex-credentials', authFixture],
-    { cwd: envParent },
-  );
-
-  // Stage the test allowlist as the environment's own before generate-ca so
-  // the leaf SANs derive from it; run-hosting then builds envoy.yaml from it too.
   const allowListPath = join(proxyDir, 'allow-list.txt');
   const authListPath = join(proxyDir, 'auth-list.txt');
   const blockListPath = join(proxyDir, 'block-list.txt');
-  copyFileSync(allowListFixture, allowListPath);
-  copyFileSync(authListFixture, authListPath);
-  copyFileSync(blockListFixture, blockListPath);
-  await execa('node', [cliPath, 'generate-ca'], { cwd: envParent });
+  if (!options.reuseEnvironment) {
+    // Fresh environment per run: environments are rebuilt from scratch, never migrated.
+    mkdirSync(envParent, { recursive: true });
+    await rmEnvRoot(envRoot);
+    await execa(
+      'node',
+      [cliPath, 'init', '--credentials', credentialsFixture, '--codex-credentials', authFixture],
+      { cwd: envParent },
+    );
 
-  // run-hosting owns the SDS secret now: the token in this mutable credentials
-  // file becomes the injected `Bearer ${REAL_TOKEN}` header.
-  const credentialsPath = join(envRoot, 'run-hosting-credentials.json');
-  writeCredentialsFile(credentialsPath, REAL_TOKEN);
+    // Stage the test allowlist as the environment's own before generate-ca so
+    // the leaf SANs derive from it; run-hosting then builds envoy.yaml from it too.
+    copyFileSync(allowListFixture, allowListPath);
+    copyFileSync(authListFixture, authListPath);
+    copyFileSync(blockListFixture, blockListPath);
+    await execa('node', [cliPath, 'generate-ca'], { cwd: envParent });
 
-  const codexCredentialsPath = join(envRoot, 'run-hosting-auth.json');
-  writeCodexAuthFile(
-    codexCredentialsPath,
-    buildJwt({ exp: Math.floor(Date.now() / 1000) + 86400 }),
-  );
+    // run-hosting owns the SDS secret now: the token in this mutable credentials
+    // file becomes the injected `Bearer ${REAL_TOKEN}` header.
+    writeCredentialsFile(credentialsPath, REAL_TOKEN);
+    writeCodexAuthFile(
+      codexCredentialsPath,
+      buildJwt({ exp: Math.floor(Date.now() / 1000) + 86400 }),
+    );
+  }
 
   await options.beforeHosting?.();
 
-  const proxyProc = execa(
-    'node',
-    [
-      cliPath,
-      'run-hosting',
-      '--no-refresh',
-      ...buildForwardArgs(options),
-      '--credentials',
-      credentialsPath,
-      '--codex-credentials',
-      codexCredentialsPath,
-      '--upstream-override',
-      `api.anthropic.com=host.docker.internal:${mockUpstream.port}`,
-      '--upstream-override',
-      `auth-candidate.test=host.docker.internal:${mockUpstream.port}`,
-      ...(options.extraArgs ?? []),
-    ],
-    { cwd: envParent, env: composeEnv, buffer: false, reject: false },
-  );
+  const proxyProc = execa('node', buildHostingArgs(options, mockUpstream.port), {
+    cwd: envParent,
+    env: composeEnv,
+    buffer: false,
+    reject: false,
+  });
 
   const stdoutLines: string[] = [];
   for (const stream of [proxyProc.stdout, proxyProc.stderr]) {
