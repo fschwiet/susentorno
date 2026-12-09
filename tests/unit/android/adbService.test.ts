@@ -387,7 +387,13 @@ function usbPhone() {
     record: { save: () => void record.push('save'), clear: () => void record.push('clear') },
     clock,
   });
-  return { usb, record, transport, isAttached: () => attached };
+  return {
+    usb,
+    record,
+    transport,
+    isAttached: () => attached,
+    setAttached: (value: boolean) => void (attached = value),
+  };
 }
 
 /** A server start that first gets the phone from the transport, as the real one does. */
@@ -438,6 +444,35 @@ describe('a phone held by another Windows program', () => {
     await clock.advance(10_000);
     expect(states()).toEqual(['waiting for phone', 'ready']);
     expect(host.starts()).toBe(attempts + 1);
+  });
+});
+
+describe('an attachment that closes at once', () => {
+  it('is waiting for the phone, then ready on the next attempt, without using a restart', async () => {
+    const { usb, transport, setAttached } = usbPhone();
+    const run = usb.run;
+    let closeNext = true;
+    usb.run = async (args) => {
+      const result = await run(args);
+      if (args[0] === 'attach' && closeNext) {
+        closeNext = false;
+        // The connection closes at once: Windows shows the phone not attached.
+        usb.devices = usb.devices.map((d) => ({ ...d, ClientIPAddress: null }));
+        // And the Linux side never lists it.
+        setAttached(false);
+      }
+      return result;
+    };
+    startThroughTransport(transport);
+    await start({ kind: 'usb', serial: '0A1B2C3D4E5F' }, transport);
+    expect(states()).toEqual(['waiting for phone']);
+    expect(reports[0]).toMatch(/closed/i);
+    expect(reports[0]).not.toContain('may not be the assigned phone');
+    expect(reports[0]).toMatch(/tries again by itself/i);
+
+    await clock.advance(10_000);
+    expect(states()).toEqual(['waiting for phone', 'ready']);
+    expect(reports.join('\n')).not.toContain('service failed');
   });
 });
 

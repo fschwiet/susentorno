@@ -105,7 +105,7 @@ export function createUsbTransport({
    * The node of the one device on the Linux side with the serial. Just after attaching, it
    * waits for the device to appear; later, one that is not there has been unplugged.
    */
-  async function resolveNode(waitToAppear: boolean): Promise<string> {
+  async function resolveNode(waitToAppear: boolean, attachedBusId?: string): Promise<string> {
     for (let attempt = 1; ; attempt++) {
       const found = (await linux.listDevices()).filter((device) =>
         sameSerial(device.serial, serial),
@@ -122,6 +122,7 @@ export function createUsbTransport({
             'there now cannot be shown to be the assigned phone',
         );
       }
+      if (attachedBusId !== undefined) await throwIfClosedOrUnplugged(attachedBusId);
       if (attempt >= APPEAR_ATTEMPTS) {
         throw new DeviceUnverifiedError(
           'the phone was attached, but no device with the assigned serial appeared on the Linux side. ' +
@@ -129,6 +130,35 @@ export function createUsbTransport({
         );
       }
       await sleep(APPEAR_INTERVAL_MS);
+    }
+  }
+
+  /**
+   * While waiting for the device to appear: an attachment that closed as soon as it was made
+   * leaves Windows showing the serial plugged in but not attached, and nothing attached at the
+   * bus ID. That is not a device that may be another phone. Anything attached there, or a
+   * state that cannot be read, is left to the usual mismatch result.
+   */
+  async function throwIfClosedOrUnplugged(busId: string): Promise<void> {
+    let seen: Awaited<ReturnType<Usbipd['observeAttachment']>>;
+    try {
+      seen = await usb.observeAttachment(serial, busId);
+    } catch {
+      return;
+    }
+    if (seen.busIdAttached) return;
+    if (!seen.plugged) {
+      throw new DeviceUnavailableError('the phone was unplugged while it was being attached');
+    }
+    if (!seen.serialAttached) {
+      throw new DeviceUnavailableError(
+        'the attachment closed as soon as it was made. This can happen just after the phone ' +
+          'reboots or USB debugging changes',
+        {
+          action:
+            'No action is needed: hosting tries again by itself. Reconnect the phone if this keeps happening',
+        },
+      );
     }
   }
 
@@ -185,7 +215,7 @@ export function createUsbTransport({
           }
           throw error;
         }
-        const node = await resolveNode(true);
+        const node = await resolveNode(true, busId);
         await linux.grantNode(node);
         // Device numbers are reused: it could have been replugged while the helper ran.
         const after = await resolveNode(false);

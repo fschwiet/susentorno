@@ -328,6 +328,26 @@ export function createUsbipd(run: UsbipdRun) {
     },
 
     /**
+     * What Windows shows, in one reading, about the assigned serial and the bus ID an attempt
+     * attached: whether the serial is plugged in, whether it is attached, and whether anything
+     * is attached at that bus ID. Throws when the state cannot be read.
+     */
+    async observeAttachment(
+      serial: string,
+      busId: string,
+    ): Promise<{ plugged: boolean; serialAttached: boolean; busIdAttached: boolean }> {
+      const devices = await readState();
+      const mine = devices.filter(
+        (device) => device.busId !== null && sameSerial(device.serial, serial),
+      );
+      return {
+        plugged: mine.length > 0,
+        serialAttached: mine.some((device) => device.attached),
+        busIdAttached: devices.some((device) => device.busId === busId && device.attached),
+      };
+    },
+
+    /**
      * Detaches whatever is attached at this bus ID, which the caller attached itself a moment
      * ago and is now rejecting. For a device that was swapped in before the serial could be
      * checked, which a detach by serial cannot find. Nothing at another bus ID is touched, and

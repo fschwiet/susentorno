@@ -6,12 +6,12 @@
 
 **Category:** bug
 
-**Status:** ready-for-agent
+**Status:** ready-for-review
 
 Found in [ticket 22](22-check-the-usb-assumptions-on-the-physical-host.md). `usbipd attach` exits 0, but the connection closes within about 0.2 s and no Linux device appears. Seen three times: about 8 s after a detach, after turning USB debugging on, and after a phone reboot. The next attempt held each time. Under hosting it is reported as `phone unverified`. The cause is unknown.
 
-- [ ] The case is told apart from a serial mismatch, or retried before it is reported. Decided: told apart and reported as `waiting for phone` (see the brief below).
-- [ ] A real mismatch still detaches the device and grants nothing.
+- [x] The case is told apart from a serial mismatch, or retried before it is reported. Decided: told apart and reported as `waiting for phone` (see the brief below).
+- [x] A real mismatch still detaches the device and grants nothing.
 - [ ] If an attachment closes at once during ticket 23's checks, the line is recorded (done by the maintainer in [ticket 23](23-accept-the-feature-on-the-physical-host.md), not by the agent).
 
 ## Comments
@@ -57,12 +57,12 @@ When `usbipd attach` exits 0 but the USB/IP connection closes straight away, no 
 - The operator guide (`setup-android.md`, ADB troubleshooting table): add the new `waiting for phone` line, and narrow the `phone unverified` row's examples so they no longer cover this case. The docs tests that pin quoted product strings must keep passing.
 
 **Acceptance criteria:**
-- [ ] Unit: attach succeeds, the fake `usbipd` then shows the serial plugged in and not attached, and the Linux side lists no such device. `acquire()` rejects with `DeviceUnavailableError` whose message says the attachment closed and does not say "may not be the assigned phone". This happens well before the full appear window, the phone is detached, and the record is cleared.
-- [ ] Unit: attach succeeds, Windows shows the serial attached, and the Linux side never lists it. The result is still `DeviceUnverifiedError` with the current wording, and nothing is granted.
-- [ ] Unit: attach succeeds, but something is attached at the attempt's bus ID while the serial is not attached (a swapped device). The result is `DeviceUnverifiedError`, not closed.
-- [ ] Unit: if reading the Windows state fails during the wait, the outcome is today's `DeviceUnverifiedError`.
-- [ ] Unit (service): a closed attachment followed by a normal one gives `waiting for phone` and then `ready`, and the restart count is unchanged.
-- [ ] The operator guide matches the new line, and the `unit` and `cli` tiers pass.
+- [x] Unit: attach succeeds, the fake `usbipd` then shows the serial plugged in and not attached, and the Linux side lists no such device. `acquire()` rejects with `DeviceUnavailableError` whose message says the attachment closed and does not say "may not be the assigned phone". This happens well before the full appear window, the phone is detached, and the record is cleared.
+- [x] Unit: attach succeeds, Windows shows the serial attached, and the Linux side never lists it. The result is still `DeviceUnverifiedError` with the current wording, and nothing is granted.
+- [x] Unit: attach succeeds, but something is attached at the attempt's bus ID while the serial is not attached (a swapped device). The result is `DeviceUnverifiedError`, not closed.
+- [x] Unit: if reading the Windows state fails during the wait, the outcome is today's `DeviceUnverifiedError`.
+- [x] Unit (service): a closed attachment followed by a normal one gives `waiting for phone` and then `ready`, and the restart count is unchanged.
+- [x] The operator guide matches the new line, and the `unit` and `cli` tiers pass.
 
 **Out of scope:**
 - Finding the cause of the closure, or retrying inside one attempt without reporting.

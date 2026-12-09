@@ -202,6 +202,103 @@ describe('attaching and verifying the assigned phone', () => {
     });
   });
 
+  describe('an attachment that closes at once', () => {
+    /** usbipd attach exits 0, then the connection closes: Windows shows it plugged in, not attached. */
+    function closeOnAttach(world: ReturnType<typeof setup>['world']) {
+      const inner = world.usb.run;
+      world.usb.run = async (args) => {
+        const result = await inner(args);
+        if (args[0] === 'attach') {
+          world.usb.devices = world.usb.devices.map((d) => ({ ...d, ClientIPAddress: null }));
+        }
+        return result;
+      };
+      world.onAttach = [];
+    }
+
+    it('is waiting for the phone, not an unverified phone, and ends well before the appear window', async () => {
+      const { world, transport } = setup();
+      closeOnAttach(world);
+      const error = (await failure(transport.acquire())) as DeviceUnavailableError;
+      expect(error).toBeInstanceOf(DeviceUnavailableError);
+      expect(error).not.toBeInstanceOf(DeviceUnverifiedError);
+      expect(error.message).toMatch(/closed/i);
+      expect(error.message).not.toContain('may not be the assigned phone');
+      expect(error.action).toMatch(/no action is needed/i);
+      expect(error.action).toMatch(/tries again by itself/i);
+      expect(error.action).toMatch(/reconnect the phone if this keeps happening/i);
+      expect(world.listCalls).toBeLessThanOrEqual(2);
+      // Nothing is left attached (the cleanup finds nothing to detach), and the record goes.
+      expect(world.usb.devices[0].ClientIPAddress).toBeNull();
+      expect(world.record.at(-1)).toBe('clear');
+      expect(world.grants).toEqual([]);
+    });
+
+    it('Windows shows the serial attached and the Linux side never lists it: still unverified', async () => {
+      const { world, transport } = setup();
+      world.onAttach = [];
+      const error = await failure(transport.acquire());
+      expect(error).toBeInstanceOf(DeviceUnverifiedError);
+      expect(error.message).toContain('may not be the assigned phone');
+      expect(world.grants).toEqual([]);
+    });
+
+    it('something attached at the bus ID while the serial is not attached: unverified, not closed', async () => {
+      const { world, transport } = setup();
+      const inner = world.usb.run;
+      world.usb.run = async (args) => {
+        const result = await inner(args);
+        if (args[0] === 'attach') {
+          world.usb.devices = [
+            {
+              ...BOUND,
+              InstanceId: 'USB\\VID_18D1&PID_4EE7\\OTHERPHONE99',
+              ClientIPAddress: '172.26.144.2',
+            },
+            { ...BOUND, BusId: '2-9', ClientIPAddress: null },
+          ];
+        }
+        return result;
+      };
+      world.onAttach = [];
+      const error = await failure(transport.acquire());
+      expect(error).toBeInstanceOf(DeviceUnverifiedError);
+      expect(world.grants).toEqual([]);
+    });
+
+    it('Windows state unreadable during the wait: today unverified result', async () => {
+      const { world, transport } = setup();
+      const inner = world.usb.run;
+      world.usb.run = async (args) => {
+        const result = await inner(args);
+        if (args[0] === 'attach') world.usb.stateOutput = 'not json';
+        // Only the reads during the wait fail; the cleanup afterwards can read again.
+        if (args[0] === 'state' && world.usb.stateOutput !== undefined && world.listCalls >= 1) {
+          world.usb.stateOutput = undefined;
+        }
+        return result;
+      };
+      world.onAttach = [];
+      const error = await failure(transport.acquire());
+      expect(error).toBeInstanceOf(DeviceUnverifiedError);
+    });
+
+    it('the serial vanishing from Windows during the wait is an unplug', async () => {
+      const { world, transport } = setup();
+      const inner = world.usb.run;
+      world.usb.run = async (args) => {
+        const result = await inner(args);
+        if (args[0] === 'attach') world.usb.devices = [];
+        return result;
+      };
+      world.onAttach = [];
+      const error = await failure(transport.acquire());
+      expect(error).toBeInstanceOf(DeviceUnavailableError);
+      expect(error).not.toBeInstanceOf(DeviceUnverifiedError);
+      expect(error.message).toMatch(/unplugged/);
+    });
+  });
+
   describe('is absent, which is not a fault', () => {
     it('reports an unplugged phone as unavailable and starts nothing', async () => {
       const { world, transport } = setup([]);
