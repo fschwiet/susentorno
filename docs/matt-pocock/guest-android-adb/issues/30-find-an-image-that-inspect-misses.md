@@ -6,11 +6,11 @@
 
 **Category:** bug
 
-**Status:** ready-for-agent
+**Status:** ready-for-review
 
 Found in [ticket 22](22-check-the-usb-assumptions-on-the-physical-host.md), once. Hosting refused with `the ADB image ... is not built`. `docker image inspect <name>:<tag>` said `No such image`, while `docker run` by the same name, `inspect` by ID and `inspect docker.io/library/<name>:<tag>` worked (containerd image store). Adding and removing another tag cleared it. A delete and rebuild did not reproduce it.
 
-- [ ] The image check also succeeds in this state, or the message says how to recover.
+- [x] The image check also succeeds in this state, or the message says how to recover.
 
 ## Comments
 
@@ -77,11 +77,11 @@ The image check is the first Docker call `run-hosting --android` makes, so nothi
 - `adbImageName()` keeps returning the short name. The fully qualified name is derived from it only for the lookup.
 
 **Acceptance criteria:**
-- [ ] Unit: the fake `DockerCli` says `No such image` for the short name and finds the `docker.io/library/` name. `requireAdbImage` resolves.
-- [ ] Unit: both names say `No such image`. `requireAdbImage` throws `AdbImageMissingError` with the current message, including the `--isolation-name` flag when given.
-- [ ] Unit: the short name says `No such image` and the full-name check fails with another error. The "could not check" error is thrown.
-- [ ] Unit: the short name is found. Only one Docker call is made.
-- [ ] Existing image tests for the opt-in check, the ADB server and the ADB service still pass. The `unit` and `cli` tiers pass.
+- [x] Unit: the fake `DockerCli` says `No such image` for the short name and finds the `docker.io/library/` name. `requireAdbImage` resolves.
+- [x] Unit: both names say `No such image`. `requireAdbImage` throws `AdbImageMissingError` with the current message, including the `--isolation-name` flag when given.
+- [x] Unit: the short name says `No such image` and the full-name check fails with another error. The "could not check" error is thrown.
+- [x] Unit: the short name is found. Only one Docker call is made.
+- [x] Existing image tests for the opt-in check, the ADB server and the ADB service still pass. The `unit` and `cli` tiers pass.
 - [ ] Manual check, by the maintainer and not the agent: leave Docker Desktop idle until the backend log shows the engine stopped, then run `run-hosting --android`. It starts without the "is not built" refusal.
 
 **Out of scope:**

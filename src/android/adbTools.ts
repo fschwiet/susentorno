@@ -27,8 +27,15 @@ export async function requireAdbImage(
   isolationName: string | undefined,
 ): Promise<void> {
   const image = adbImageName();
-  const inspected = await docker(['image', 'inspect', image]);
+  let inspected = await docker(['image', 'inspect', image]);
   if (inspected.exitCode === 0) return;
+  if (/no such image/i.test(inspected.stderr)) {
+    // Docker Desktop's Resource Saver answers a short-name inspect from its cache with a 404
+    // while the engine is stopped. The fully qualified name is not served from the cache: it
+    // wakes the engine, which gives the real answer.
+    inspected = await docker(['image', 'inspect', `docker.io/library/${image}`]);
+    if (inspected.exitCode === 0) return;
+  }
   if (/no such image/i.test(inspected.stderr)) {
     const flag = isolationName === undefined ? '' : ` --isolation-name ${isolationName}`;
     throw new AdbImageMissingError(
