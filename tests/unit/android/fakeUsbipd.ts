@@ -291,6 +291,8 @@ export function fakeFirewall(rows: Record<string, string>[]) {
   const fw = {
     rows,
     unreadable: false,
+    /** Windows denies the read, as it does to a process that is not elevated. */
+    denied: false,
     setFails: false,
     run: async (command: string) => {
       if (command.includes('Set-NetFirewallRule')) {
@@ -312,9 +314,14 @@ export function fakeFirewall(rows: Record<string, string>[]) {
         );
         return { exitCode: 0, stdout: '' };
       }
-      if (command.includes('Get-NetFirewallPortFilter')) {
+      // CAPTURED (ticket 31): without elevation, enumerating filters with -All is denied.
+      if (/Get-NetFirewall\w*Filter\s+-All/.test(command)) {
+        return { exitCode: 1, stdout: 'ERROR: Access is denied.' };
+      }
+      if (command.includes('Get-NetFirewallRule -PolicyStore ActiveStore')) {
+        if (fw.denied) return { exitCode: 1, stdout: 'ERROR: Access is denied.' };
         return fw.unreadable
-          ? { exitCode: 1, stdout: 'ERROR: access denied' }
+          ? { exitCode: 1, stdout: 'ERROR: the store is unavailable' }
           : { exitCode: 0, stdout: JSON.stringify(fw.rows) };
       }
       throw new Error(`unexpected command: ${command}`);

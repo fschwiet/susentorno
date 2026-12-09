@@ -180,6 +180,12 @@ async function createTransport(
         `The USB/IP firewall rule is out of date: ${exposure.detail}. Rerun ${setup} to update it.`,
       );
     }
+    if (exposure.state === 'denied') {
+      throw new AdbOptInError(
+        `The USB/IP firewall rules could not be read because access was denied (${exposure.detail}). ` +
+          'Start run-hosting from an elevated (Administrator) terminal.',
+      );
+    }
     if (exposure.state !== 'narrow') {
       throw new AdbOptInError(
         `USB/IP is not confirmed to be limited to the WSL network (${exposure.detail}). ` +

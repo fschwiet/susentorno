@@ -201,6 +201,12 @@ async function assignUsbPhone(
     policy = await usb.ensureAutoBindPolicy(bound.busId);
     await narrowUsbipFirewall(deps.exec, wsl);
     const exposure = await checkUsbipExposure(deps.exec, wsl);
+    if (exposure.state === 'denied') {
+      throw new AndroidAssignmentError(
+        `the USB/IP firewall rules could not be read because access was denied (${exposure.detail}). ` +
+          'Rerun from an elevated (Administrator) terminal.',
+      );
+    }
     if (exposure.state !== 'narrow') {
       throw new AndroidAssignmentError(
         `USB/IP is not confirmed to be limited to the WSL network: ${exposure.detail}. ` +

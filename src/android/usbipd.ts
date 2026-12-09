@@ -662,11 +662,14 @@ export function findWslNetwork(interfaces: NodeJS.Dict<NetworkInterfaceInfo[]>):
 }
 
 /**
+ * `denied` is a read Windows refused, which says nothing about the rules and needs an
+ * elevated terminal, as against `unknown`, a read that failed or gave unreadable output.
  * `stale` is a rule that was narrowed for a WSL network that is not the current one (an
  * address that changed, or the earlier form tied to an adapter), as against `too wide`.
  */
 export type UsbipExposure =
-  { state: 'narrow' } | { state: 'too wide' | 'stale' | 'no rule' | 'unknown'; detail: string };
+  | { state: 'narrow' }
+  | { state: 'too wide' | 'stale' | 'no rule' | 'unknown' | 'denied'; detail: string };
 
 /**
  * Limits the installer's rule by address, not by adapter: any interface, the host's address
@@ -709,19 +712,22 @@ interface RuleRow {
 /**
  * Reads the effective inbound rules that can admit TCP 3240 to usbipd.exe, in every
  * store including group policy, and confirms each is limited to the WSL network. Fails
- * closed: anything wider, or anything it cannot read, is not narrow. Needs no elevation.
+ * closed: anything wider, or anything it cannot read, is not narrow. Needs no elevation:
+ * the rules are enumerated with Get-NetFirewallRule and piped into their filters, because
+ * Windows denies a non-elevated process an enumeration of the filters themselves (`-All`).
  */
 export async function checkUsbipExposure(
   exec: PowerShellExec,
   wsl: WslNetwork,
 ): Promise<UsbipExposure> {
-  // Port filters are read first because "no match" is otherwise an error, which would be
-  // indistinguishable from a failed query. Only filters that can cover the port are expanded.
+  // Each rule's port filter is read first and only a rule that can cover the port is
+  // expanded. A rule enumeration that matches nothing is an empty array, not an error.
   const result = await exec.run(
     `try { $ErrorActionPreference = 'Stop'; ` +
-      `$rows = @(Get-NetFirewallPortFilter -All -PolicyStore ActiveStore | Where-Object { ` +
+      `$rows = @(Get-NetFirewallRule -PolicyStore ActiveStore | ForEach-Object { $rule = $_; ` +
+      `$rule | Get-NetFirewallPortFilter | Where-Object { ` +
       `$_.Protocol -in 'TCP','Any','6' -and @($_.LocalPort | Where-Object { $_ -eq 'Any' -or $_ -eq '${USBIP_PORT}' -or $_ -like '*-*' }).Count -gt 0 } | ` +
-      `ForEach-Object { $port = $_; $rule = $port | Get-NetFirewallRule; ` +
+      `ForEach-Object { $port = $_; ` +
       `[ordered]@{ name = "$($rule.Name)"; displayName = "$($rule.DisplayName)"; enabled = "$($rule.Enabled)"; ` +
       `direction = "$($rule.Direction)"; action = "$($rule.Action)"; protocol = "$($port.Protocol)"; ` +
       `localPort = (@($port.LocalPort) -join ','); ` +
@@ -730,10 +736,16 @@ export async function checkUsbipExposure(
       `remoteAddress = (@(($rule | Get-NetFirewallAddressFilter).RemoteAddress) -join ','); ` +
       `program = "$(($rule | Get-NetFirewallApplicationFilter).Program)"; ` +
       `package = "$($rule.PackageFamilyName)"; ` +
-      `service = "$(($rule | Get-NetFirewallServiceFilter).Service)" } }); ` +
+      `service = "$(($rule | Get-NetFirewallServiceFilter).Service)" } } }); ` +
       `ConvertTo-Json -Compress -InputObject $rows } ` +
       `catch { Write-Output "ERROR: $($_.Exception.Message)"; exit 1 }`,
   );
+  if (result.exitCode !== 0 && /access is denied|0x80070005/i.test(result.stdout)) {
+    return {
+      state: 'denied',
+      detail: printable(result.stdout.trim(), 200),
+    };
+  }
   const rows = result.exitCode === 0 ? parseRuleRows(result.stdout) : null;
   if (!rows) {
     return {

@@ -421,6 +421,26 @@ describe('usbipd firewall exposure', () => {
     }
   });
 
+  it('reads the rules without enumerating filters with -All, so a non-elevated read works', async () => {
+    // The fake denies an -All enumeration, as Windows does without elevation.
+    expect(await checkUsbipExposure(fakeFirewall([installerRow]), WSL)).toMatchObject({
+      state: 'too wide',
+    });
+    expect(await checkUsbipExposure(fakeFirewall([narrowRow]), WSL)).toEqual({ state: 'narrow' });
+    expect(await checkUsbipExposure(fakeFirewall([]), WSL)).toMatchObject({ state: 'no rule' });
+  });
+
+  it('reports a denied read as denied, apart from other unreadable results', async () => {
+    const denied = fakeFirewall([installerRow]);
+    denied.denied = true;
+    const result = await checkUsbipExposure(denied, WSL);
+    expect(result).toMatchObject({ state: 'denied' });
+    expect(result).not.toMatchObject({ state: 'narrow' });
+    const other = fakeFirewall([installerRow]);
+    other.unreadable = true;
+    expect(await checkUsbipExposure(other, WSL)).toMatchObject({ state: 'unknown' });
+  });
+
   it('reports a missing rule, an unreadable store, and malformed output as not narrow', async () => {
     expect(await checkUsbipExposure(fakeFirewall([]), WSL)).toMatchObject({ state: 'no rule' });
     const unreadable = fakeFirewall([installerRow]);

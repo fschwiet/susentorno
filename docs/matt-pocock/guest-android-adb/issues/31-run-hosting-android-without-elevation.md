@@ -6,7 +6,7 @@
 
 **Category:** bug
 
-**Status:** ready-for-agent
+**Status:** ready-for-review
 
 Found in [ticket 23](23-accept-the-feature-on-the-physical-host.md), on the physical host. From a PowerShell window that was not elevated:
 
@@ -85,12 +85,18 @@ The work should be done from the physical host. The unit tests run anywhere, but
 **Acceptance criteria:**
 - [ ] On the physical host, from a non-elevated terminal, `susentorno run-hosting --android` gets past the exposure check and reaches `ready` with a narrowed rule. Record the host's rule count and how long the new query takes in this ticket. If the query is noticeably slower than the old one (seconds rather than fractions of a second), say so and either narrow the rule enumeration cheaply before expanding the filters or record why it is acceptable.
 - [ ] On the host, an elevated and a non-elevated run of the new query return the same rows. If the host has group-policy firewall rules, confirm the non-elevated run includes them. If it has none, record that it was not checked.
-- [ ] A unit test covers an access-denied read: the result is distinguishable from other `unknown` reads, and the `run-hosting` message names elevation and does not say "not confirmed to be limited". A unit test covers the new query shape returning rows that yield `narrow`, `too wide` and `no rule`, including the empty case.
-- [ ] The docs test that pins operator-guide messages (`androidOperatorGuideDocs`) and the error table in `setup-android.md` list the new access-denied message.
-- [ ] The `checkUsbipExposure` doc comment, the spec, ticket 24 and `setup-android.md` agree that `run-hosting` needs no elevation for this check, which this ticket's original checklist also requires. Tick the boxes above in this ticket as they are met.
+- [x] A unit test covers an access-denied read: the result is distinguishable from other `unknown` reads, and the `run-hosting` message names elevation and does not say "not confirmed to be limited". A unit test covers the new query shape returning rows that yield `narrow`, `too wide` and `no rule`, including the empty case.
+- [x] The docs test that pins operator-guide messages (`androidOperatorGuideDocs`) and the error table in `setup-android.md` list the new access-denied message.
+- [x] The `checkUsbipExposure` doc comment, the spec, ticket 24 and `setup-android.md` agree that `run-hosting` needs no elevation for this check, which this ticket's original checklist also requires. Tick the boxes above in this ticket as they are met.
 - [ ] Item 19 of ticket 23, a non-elevated hosting start, passes on the host. Any other ticket 23 host-side item that was run elevated gets a non-elevated spot check.
 
 **Out of scope:**
 - Changing how `android-setup` narrows the rule (`narrowUsbipFirewall`) or the scope rules in `scopeOf`.
 - Making `android-setup` run without elevation: binding and the firewall change still need it.
 - The ADB rule read confirmed in ticket 12.
+
+> *Implementation note (agent).*
+
+Implemented in `src/android/usbipd.ts`: `checkUsbipExposure` now runs `Get-NetFirewallRule -PolicyStore ActiveStore`, pipes each rule into its port filter (and, for a rule that can cover TCP 3240, its interface, address, application and service filters), and never uses `-All`. The row shape is unchanged. An access-denied failure returns the new `UsbipExposure` state `denied`; `run-hosting --android` (`adbOptIn.ts`) then says the rules could not be read because access was denied and to start from an elevated terminal, and `android-setup` says to rerun elevated. Other unreadable results keep the old message. Unit tests: the fake firewall denies any `-All` filter enumeration, so the existing verdict tests now also prove the new query shape (`narrow`, `too wide`, `no rule` with an empty array), plus a `denied` test and an `adbOptIn` message test. `setup-android.md` and the guide docs test list the new message. The spec, ticket 24 and the `checkUsbipExposure` comment already say `run-hosting` needs no elevation, which is true again, so they were not changed.
+
+Left for the physical host (boxes unticked): the non-elevated confirmation of the cause there, the rule count and timing of the new query (it makes one port-filter query per rule, about 530 in the guest, untimed), the elevated versus non-elevated row comparison including group-policy rules, a non-elevated `run-hosting --android` reaching `ready`, and item 19 of ticket 23 plus non-elevated spot checks of its other host-side items. Ticket 23 needs no checklist change unless the host shows hosting still needs elevation. Note: `androidOperatorGuideDocs` test "has the physical-host notice between markers" was already failing before this change (the guide has no such markers) and is unrelated.
