@@ -139,8 +139,10 @@ export function createUsbTransport({
   /**
    * While waiting for the device to appear: an attachment that closed as soon as it was made
    * leaves Windows showing the serial plugged in but not attached, and nothing attached at the
-   * bus ID. That is not a device that may be another phone. Anything attached there, or a
-   * state that cannot be read, is left to the usual mismatch result.
+   * bus ID. That is not a device that may be another phone. A serial that is gone from Windows
+   * is an unplug even if something else is attached at the bus ID. Anything attached there
+   * while the serial is plugged in, or a state that cannot be read, is left to the usual
+   * mismatch result.
    */
   async function throwIfClosedOrUnplugged(busId: string): Promise<void> {
     let seen: Awaited<ReturnType<Usbipd['observeAttachment']>>;
@@ -149,10 +151,11 @@ export function createUsbTransport({
     } catch {
       return;
     }
-    if (seen.busIdAttached) return;
+    // The serial gone from Windows is an unplug, whatever else is attached at the bus ID.
     if (!seen.plugged) {
       throw new DeviceUnavailableError('the phone was unplugged while it was being attached');
     }
+    if (seen.busIdAttached) return;
     if (!seen.serialAttached) {
       throw new DeviceUnavailableError(
         'the attachment closed as soon as it was made. This can happen just after the phone ' +

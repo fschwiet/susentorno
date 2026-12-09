@@ -3,7 +3,8 @@ import type { UsbipdRun } from '../../../src/android/usbipd';
 
 /*
  * Fakes for usbipd-win and the Windows Firewall, shared by the adapter and command tests.
- *  - CAPTURED: read from tests/fixtures/usbipd-win, which a real usbipd-win 5.3.0 produced.
+ *  - CAPTURED: read from tests/fixtures/usbipd-win, which a real usbipd-win 5.3.0 produced
+ *    (the held-attach output on a physical host in ticket 22, the rest in a disposable guest).
  *  - FROM SOURCE: written by hand from dorssel/usbipd-win at tag v5.3.0. State shape from
  *    Usbipd.Automation/Device.cs and Usbipd/CommandHandlersCli.cs (State), messages from
  *    CommandHandlersCli.cs and ConsoleTools.cs, exit codes from Usbipd/ExitCode.cs.
@@ -44,17 +45,26 @@ export const PIXEL: FakeDevice = {
   BusId: '2-3',
 };
 /**
- * The output of `usbipd attach --wsl` while a host adb.exe server holds the phone, as the
- * maintainer recorded it on a physical host in ticket 22 (a real capture).
+ * CAPTURED: the output of `usbipd attach --wsl` while a host adb.exe server holds the phone.
+ * Recorded on a physical host in ticket 22, not in a disposable guest.
  */
-export const HELD_ATTACH_OUTPUT = [
-  "usbipd: info: Using WSL distribution 'Ubuntu' to attach; the device will be available in all WSL 2 distributions.",
-  "usbipd: info: Detected networking mode 'nat'.",
-  'usbipd: info: Using IP address 172.30.224.1 to reach the host.',
-  'WSL usbip: error: Attach Request for 1-1 failed - Device busy (exported)',
-  "usbipd: warning: The device appears to be used by Windows; stop the software using the device, or bind the device using the '--force' option.",
-  "usbipd: error: Failed to attach device with busid '1-1'.",
-].join('\n');
+export const HELD_ATTACH_OUTPUT = (
+  JSON.parse(
+    readFileSync(
+      new URL(
+        '../../fixtures/usbipd-win/captured-v5.3.0-attach-held-by-windows.json',
+        import.meta.url,
+      ),
+      'utf8',
+    ),
+  ) as { lines: string[] }
+).lines.join('\n');
+
+/** FROM SOURCE: a failed attach that is not a held phone, an info line then the error line. */
+export const OTHER_ATTACH_FAILURE = [
+  'usbipd: info: Detected networking mode nat.',
+  'WSL usbip: error: tcp connect',
+];
 
 export const GUID_A = '11111111-2222-3333-4444-555555555555';
 

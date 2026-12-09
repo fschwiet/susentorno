@@ -147,8 +147,12 @@ export async function startAdbService(
 ${action}`;
     if (closing || key === printed) return;
     printed = key;
-    const reason = detail === undefined ? '' : `: ${toOneLine(detail)}`;
-    report(`ADB ${next} (${device})${reason}. ${action}.`);
+    const head = `ADB ${next} (${device})`;
+    const tail = `. ${action}.`;
+    // The quoted reason gives way, so the whole line stays within the limit.
+    const room = MAX_REPORT_LENGTH - head.length - tail.length - 2;
+    const reason = detail === undefined ? '' : `: ${toOneLine(detail, Math.max(room, 0))}`;
+    report(`${head}${reason}${tail}`);
   };
 
   const pause = async (delayMs: number): Promise<void> => {
@@ -300,8 +304,8 @@ const messageOf = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
 /** A reason can quote the server's log, which a guest can write to, so nothing that could steer the terminal may pass. */
-function toOneLine(text: string): string {
+function toOneLine(text: string, limit = MAX_REPORT_LENGTH): string {
   const line = text.replace(/\p{C}+/gu, ' ').trim();
-  const cut = line.length > MAX_REPORT_LENGTH ? `${line.slice(0, MAX_REPORT_LENGTH)}...` : line;
+  const cut = line.length > limit ? `${line.slice(0, Math.max(limit - 3, 0))}...` : line;
   return cut.replace(/\.$/, '');
 }

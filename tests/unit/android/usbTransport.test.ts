@@ -9,7 +9,14 @@ import {
 import { ADB_DEVICE_GROUP_ID, type LinuxUsbDevice } from '../../../src/android/usbLinux';
 import { detachAssignedPhone, createUsbTransport } from '../../../src/android/usbTransport';
 import { createUsbipd } from '../../../src/android/usbipd';
-import { fakeUsbipd, GUID_A, HELD_ATTACH_OUTPUT, PIXEL, type FakeDevice } from './fakeUsbipd';
+import {
+  fakeUsbipd,
+  GUID_A,
+  HELD_ATTACH_OUTPUT,
+  OTHER_ATTACH_FAILURE,
+  PIXEL,
+  type FakeDevice,
+} from './fakeUsbipd';
 
 const SERIAL = '0A1B2C3D4E5F';
 const BOUND: FakeDevice = { ...PIXEL, PersistedGuid: GUID_A };
@@ -284,6 +291,33 @@ describe('attaching and verifying the assigned phone', () => {
       expect(error).toBeInstanceOf(DeviceUnverifiedError);
     });
 
+    it('the serial vanishing while another device is attached at its bus ID is still an unplug, and both are detached', async () => {
+      const { world, transport } = setup();
+      const inner = world.usb.run;
+      world.usb.run = async (args) => {
+        const result = await inner(args);
+        if (args[0] === 'attach') {
+          world.usb.devices = [
+            {
+              ...BOUND,
+              InstanceId: 'USB\\VID_18D1&PID_4EE7\\OTHERPHONE99',
+              ClientIPAddress: '172.26.144.2',
+            },
+          ];
+        }
+        return result;
+      };
+      world.onAttach = [];
+      const error = await failure(transport.acquire());
+      expect(error).toBeInstanceOf(DeviceUnavailableError);
+      expect(error).not.toBeInstanceOf(DeviceUnverifiedError);
+      expect(error.message).toMatch(/unplugged/);
+      expect(world.events.at(-1)).toBe('detach 2-3');
+      expect(world.usb.devices[0].ClientIPAddress).toBeNull();
+      expect(world.record.at(-1)).toBe('clear');
+      expect(world.grants).toEqual([]);
+    });
+
     it('the serial vanishing from Windows during the wait is an unplug', async () => {
       const { world, transport } = setup();
       const inner = world.usb.run;
@@ -439,10 +473,7 @@ describe('attaching and verifying the assigned phone', () => {
     it('a failed attach says which part failed, with the error line and no info text', async () => {
       const { world, transport } = setup();
       world.usb.attachExit = 1;
-      world.usb.attachOutput = [
-        'usbipd: info: Detected networking mode nat.',
-        'WSL usbip: error: tcp connect',
-      ].join('\n');
+      world.usb.attachOutput = OTHER_ATTACH_FAILURE.join('\n');
       const error = await failure(transport.acquire());
       expect(error).toBeInstanceOf(DeviceAttachError);
       expect(error).not.toBeInstanceOf(DeviceUnavailableError);
@@ -538,10 +569,30 @@ describe('a device swapped in at the bus ID', () => {
     world.onAttach = [{ serial: 'OTHERPHONE99', node: NODE, hasAdbInterface: true }];
   }
 
-  it('is detached again, though the saved serial is not the one attached', async () => {
+  it('is detached again, though the saved serial is not the one attached, while the serial is still plugged in', async () => {
     const { world, transport } = setup();
     swapOnAttach(world);
+    const inner = world.usb.run;
+    world.usb.run = async (args) => {
+      const result = await inner(args);
+      if (args[0] === 'attach') {
+        world.usb.devices = [
+          world.usb.devices[0],
+          { ...BOUND, BusId: '2-9', ClientIPAddress: null },
+        ];
+      }
+      return result;
+    };
     expect(await failure(transport.acquire())).toBeInstanceOf(DeviceUnverifiedError);
+    expect(world.events.at(-1)).toBe('detach 2-3');
+    expect(world.usb.devices[0].ClientIPAddress).toBeNull();
+    expect(world.grants).toEqual([]);
+  });
+
+  it('is detached again and is an unplug when the saved serial is gone from Windows', async () => {
+    const { world, transport } = setup();
+    swapOnAttach(world);
+    expect(await failure(transport.acquire())).toBeInstanceOf(DeviceUnavailableError);
     expect(world.events.at(-1)).toBe('detach 2-3');
     expect(world.usb.devices[0].ClientIPAddress).toBeNull();
     expect(world.grants).toEqual([]);

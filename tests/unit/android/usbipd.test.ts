@@ -19,6 +19,7 @@ import {
   fakeUsbipd,
   GUID_A,
   HELD_ATTACH_OUTPUT,
+  OTHER_ATTACH_FAILURE,
   installerRow,
   PIXEL,
   WSL,
@@ -456,10 +457,7 @@ describe('usbipd adapter: attaching and detaching the phone', () => {
   it('does not take another failed attach for a held phone, and quotes only its error line', async () => {
     const host = fakeUsbipd([{ ...PIXEL, PersistedGuid: GUID_A }]);
     host.attachExit = 1;
-    host.attachOutput = [
-      'usbipd: info: Detected networking mode nat.',
-      'WSL usbip: error: tcp connect',
-    ].join('\r\n');
+    host.attachOutput = OTHER_ATTACH_FAILURE.join('\r\n');
     const error = (await createUsbipd(host.run)
       .attach('2-3')
       .catch((caught: unknown) => caught)) as UsbipdAttachError;

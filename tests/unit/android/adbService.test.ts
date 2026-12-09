@@ -22,7 +22,7 @@ import {
 } from '../../../src/android/deviceTransport';
 import { createUsbTransport } from '../../../src/android/usbTransport';
 import { createUsbipd } from '../../../src/android/usbipd';
-import { fakeUsbipd, GUID_A, HELD_ATTACH_OUTPUT, PIXEL } from './fakeUsbipd';
+import { fakeUsbipd, GUID_A, HELD_ATTACH_OUTPUT, OTHER_ATTACH_FAILURE, PIXEL } from './fakeUsbipd';
 import { envPaths } from '../../../src/envPaths';
 
 const EMULATOR = { kind: 'emulator', host: '127.0.0.1', port: 5555 } as const;
@@ -506,10 +506,7 @@ describe('a failed attach that is not a held phone', () => {
   it('is a fault that quotes the error line and names the attach as the component', async () => {
     const { usb, transport } = usbPhone();
     usb.attachExit = 1;
-    usb.attachOutput = [
-      'usbipd: info: Detected networking mode nat.',
-      'WSL usbip: error: tcp connect',
-    ].join('\n');
+    usb.attachOutput = OTHER_ATTACH_FAILURE.join('\n');
     startThroughTransport(transport);
     await start({ kind: 'usb', serial: '0A1B2C3D4E5F' }, transport);
     await clock.advance(5 * MINUTE);
@@ -520,6 +517,28 @@ describe('a failed attach that is not a held phone', () => {
     }
     expect(reports[1]).toMatch(/failing component: attaching the phone\./);
     expect(reports[1]).not.toContain('starting the ADB container');
+  });
+
+  it('keeps the whole report line within the service limit, cutting the quoted reason and not the action', async () => {
+    const { usb, transport } = usbPhone();
+    usb.attachExit = 1;
+    usb.attachOutput = Array.from(
+      { length: 6 },
+      (_, i) =>
+        `usbipd: error: failure ${i} ${'e'.repeat(300)}\nusbipd: warning: caution ${i} ${'w'.repeat(300)}`,
+    ).join('\n');
+    startThroughTransport(transport);
+    await start({ kind: 'usb', serial: '0A1B2C3D4E5F' }, transport);
+    await clock.advance(5 * MINUTE);
+    expect(reports.length).toBeGreaterThan(0);
+    for (const line of reports) {
+      expect(line.length).toBeLessThanOrEqual(500);
+    }
+    expect(reports[0]).toMatch(/No action is needed yet\. .*\.$/);
+    expect(reports[1]).toMatch(
+      /failing component: attaching the phone\..*restart run-hosting with --android\. The proxy stack is not affected\.$/,
+    );
+    expect(reports[0]).toContain('failure 0');
   });
 
   it('names the attach for any attach error thrown while starting', async () => {
