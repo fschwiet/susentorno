@@ -121,7 +121,7 @@ The phone sat locked and untouched from 18:55 to 19:06 under `run-hosting --andr
 
 Not applicable on this host: mirrored networking (refusal not run), several `vEthernet (WSL...)` adapters, and a USB filter driver warning.
 
-**Then:** write a new ticket for each item under "To follow up" above (they are not yet written), and tick the last two boxes. Consider whether `setup-android.md`'s "Not verified on a physical host" notice can change.
+**Then:** write a new ticket for each item under "To follow up" above (they are not yet written), and tick the last two boxes.
 
 **State left on the host:**
 
