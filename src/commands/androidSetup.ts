@@ -263,7 +263,7 @@ function reportPolicyRemoval(env: AndroidSetupEnvironment, policy: PolicyRemoval
     );
   } else if (policy.kind === 'kept') {
     env.out(
-      `  kept the AutoBind policy ${policy.guid}: another saved assignment on this host still relies on it.`,
+      `  kept the AutoBind policy ${policy.guid}: another saved assignment in this environment still relies on it.`,
     );
   }
 }

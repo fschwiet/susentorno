@@ -632,7 +632,7 @@ describe("android-setup keeps an AutoBind policy for the phone's USB port", () =
     expect(policies(host)).toEqual(['Allow 9-9']);
   });
 
-  it('keeps one that another saved assignment on this host still relies on', async () => {
+  it('keeps one that another saved assignment in this environment still relies on', async () => {
     const host = fakeHost();
     await host.run({ serial: SERIAL, isolationName: 'one' });
     await host.run({ serial: SERIAL, isolationName: 'two' });
@@ -677,6 +677,16 @@ describe("android-setup keeps an AutoBind policy for the phone's USB port", () =
     expect(await host.run({ serial: SERIAL })).toBe(1);
     expect(policies(host)).toEqual([]);
     expect(host.err.join('\n')).toMatch(/policy.*removed again/s);
+  });
+
+  it('still removes it with --clear after only the ADB firewall rule failed, even before a rerun', async () => {
+    const host = fakeHost();
+    host.adbRuleCreationFails = true;
+    expect(await host.run({ serial: SERIAL })).toBe(1);
+    expect(policies(host)).toEqual(['Allow 2-3']);
+    host.adbRuleCreationFails = false;
+    expect(await host.run({ clear: true })).toBe(0);
+    expect(policies(host)).toEqual([]);
   });
 
   it('does not take out a policy that was there before when a later step refuses', async () => {

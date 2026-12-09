@@ -14,7 +14,8 @@ export const containerName = (color: Color) => `susentorno-envoy-${color}`;
  * `susentorno.environment` label, which verify-proxy.ps1 reads to prove ownership.
  * Runs in composeDir (the environment's .susentorno/proxy folder).
  *
- * Resolves once the color is started; rejects on any failure, so the current color
+ * `signal` cancels the command, killing its child process, so a hung Docker cannot keep
+ * the process alive. Resolves once the color is started; rejects on any failure, so the current color
  * keeps serving.
  */
 export async function bringUpColor(
@@ -22,10 +23,12 @@ export async function bringUpColor(
   ports: ColorPorts,
   composeDir: string,
   environmentDir: string,
+  signal?: AbortSignal,
 ): Promise<void> {
   const prefix = `ENVOY_${color.toUpperCase()}`;
   await execa('docker', ['compose', 'up', '-d', '--force-recreate', `envoy_${color}`], {
     cwd: composeDir,
+    cancelSignal: signal,
     env: {
       ...process.env,
       SUSENTORNO_ENVIRONMENT_DIR: environmentDir,
@@ -37,6 +40,13 @@ export async function bringUpColor(
 }
 
 /** Stop one color's container (leaves it defined; a later bring-up recreates it). */
-export async function stopColor(color: Color, composeDir: string): Promise<void> {
-  await execa('docker', ['compose', 'stop', `envoy_${color}`], { cwd: composeDir });
+export async function stopColor(
+  color: Color,
+  composeDir: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  await execa('docker', ['compose', 'stop', `envoy_${color}`], {
+    cwd: composeDir,
+    cancelSignal: signal,
+  });
 }

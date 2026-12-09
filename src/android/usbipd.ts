@@ -34,7 +34,7 @@ import type { NetworkInterfaceInfo } from 'node:os';
 import path from 'node:path';
 import type { PowerShellExec } from '../guestSetup/powerShellExec';
 import { quoteForPowerShell } from '../guestSetup/quoteForPowerShell';
-import { AndroidAssignmentError } from './assignment';
+import { AndroidAssignmentError, GUID } from './assignment';
 
 /** A usbipd-win condition the operator has to correct; commands print the message as it is. */
 export class UsbipdError extends AndroidAssignmentError {}
@@ -162,6 +162,12 @@ export interface UsbipdPolicy {
   vidPid: string | null;
 }
 
+/** The AutoBind policy covering a USB port, and whether this run made it. */
+export interface CreatedPolicy {
+  guid: string;
+  created: boolean;
+}
+
 export interface UsbCandidate {
   serial: string;
   vidPid: string;
@@ -193,7 +199,6 @@ export interface BindResult {
 }
 
 const BUS_ID = /^[1-9][0-9]*-[1-9][0-9]*$/;
-const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const INSTANCE_ID = /^USB\\VID_([0-9A-F]{4})&PID_([0-9A-F]{4})\\([^\\]+)$/i;
 
 export function createUsbipd(run: UsbipdRun) {
@@ -271,13 +276,16 @@ export function createUsbipd(run: UsbipdRun) {
 
     /**
      * Makes sure an Allow rule for the AutoBind operation covers this USB port, adding one only
-     * when none does, so that `attach` binds whatever USB product the phone has on it. `created`
-     * is false for a rule that was already there, whoever made it. Needs elevation to add.
+     * when none does, so that `attach` binds whatever USB product the phone has on it. A rule
+     * that also names a hardware ID matches only that product, so it does not cover the port.
+     * `created` is false for a rule that was already there, whoever made it. Needs elevation to add.
      */
-    async ensureAutoBindPolicy(busId: string): Promise<{ guid: string; created: boolean }> {
+    async ensureAutoBindPolicy(busId: string): Promise<CreatedPolicy> {
       requireBusId(busId);
       const covering = (policies: UsbipdPolicy[]): UsbipdPolicy | undefined =>
-        policies.find((rule) => rule.effect === 'Allow' && rule.busId === busId);
+        policies.find(
+          (rule) => rule.effect === 'Allow' && rule.busId === busId && rule.vidPid === null,
+        );
       const existing = covering(await listPolicies());
       if (existing) return { guid: existing.guid, created: false };
       const result = await call([
@@ -865,17 +873,21 @@ function scopeOf(rule: RuleRow, wsl: WslNetwork): Scope {
   // The earlier form: it admits nothing once the adapter's GUID changes, so it is repaired, not trusted.
   if (limitedToAdapter) return formatIpv4(locals[0].first) === wsl.address ? 'stale' : 'wide';
   let stale = false;
-  let inSubnet = false;
+  let reachesWsl = false;
+  let wholeSubnet = false;
   for (const remote of remotes) {
     if (remote === null) return 'wide';
     const inside = subnet.first <= remote.first && remote.last <= subnet.last;
     const apart = remote.last < subnet.first || remote.first > subnet.last;
     if (!inside && !apart) return 'wide';
     if (apart) stale = true;
-    else inSubnet = true;
+    else reachesWsl = true;
+    if (inside && remote.first === subnet.first && remote.last === subnet.last) wholeSubnet = true;
   }
   // Part of the rule is for the current network and part for another, so it admits more than WSL.
-  if (stale && inSubnet) return 'wide';
+  if (stale && reachesWsl) return 'wide';
+  // Only part of the WSL network (a /20 after it grew to /19): it admits nothing wide, but it is not the current network's rule.
+  if (reachesWsl && !wholeSubnet) stale = true;
   if (formatIpv4(locals[0].first) !== wsl.address) stale = true;
   return stale ? 'stale' : 'ok';
 }

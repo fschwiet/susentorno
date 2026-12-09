@@ -43,6 +43,8 @@ function setup(windows: FakeDevice[] = [BOUND]) {
     /** Whether a live ADB container of another environment holds the phone, or why that is unknown. */
     held: false as boolean | Error,
     heldChecks: 0,
+    /** Runs during the look at who holds the phone, the slow step before the attach. */
+    whileChecking: () => {},
   };
   const run = usb.run;
   usb.run = async (args) => {
@@ -87,6 +89,7 @@ function setup(windows: FakeDevice[] = [BOUND]) {
     clock,
     heldElsewhere: async () => {
       world.heldChecks++;
+      world.whileChecking();
       if (world.held instanceof Error) throw world.held;
       return world.held;
     },
@@ -597,6 +600,16 @@ describe('a phone that is already attached', () => {
     expect(error.message).toContain('no daemon');
     expect(world.usb.calls.map((call) => call[0])).not.toContain('detach');
     expect(world.record).toEqual([]);
+  });
+
+  it('is not attached by a bus ID that another device took while it was being checked', async () => {
+    const { world, transport } = setup([ATTACHED]);
+    world.whileChecking = () => {
+      world.usb.devices = [{ ...PIXEL, InstanceId: 'USB\\VID_18D1&PID_4EE7\\SOMEONEELSE' }];
+    };
+    expect(await failure(transport.acquire())).toBeInstanceOf(DeviceUnavailableError);
+    expect(world.events.filter((event) => event.startsWith('attach'))).toEqual([]);
+    expect(world.usb.devices[0].ClientIPAddress ?? null).toBeNull();
   });
 
   it('is not looked up when it is not attached', async () => {

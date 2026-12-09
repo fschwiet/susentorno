@@ -108,7 +108,7 @@ describe('setup-android.md matches the Android commands', () => {
     ['src/commands/androidSetup.ts', 'Added a usbipd AutoBind policy for USB port bus'],
     ['src/commands/androidSetup.ts', 'removed the AutoBind policy'],
     ['src/commands/androidSetup.ts', 'kept the AutoBind policy'],
-    ['src/commands/androidSetup.ts', 'another saved assignment on this host still relies on it.'],
+    ['src/commands/androidSetup.ts', 'another saved assignment in this environment still relies on it.'],
     ['src/android/usbipd.ts', 'usbipd policy remove --guid'],
     ['src/android/usbTransport.ts', 'the phone is attached but offers no ADB interface, so USB debugging may be off'],
     ['src/android/usbTransport.ts', 'Turn on USB debugging in Developer options on the phone. Access then returns by itself'],

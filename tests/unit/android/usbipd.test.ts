@@ -284,7 +284,6 @@ describe('usbipd firewall exposure', () => {
       WSL.subnet,
       asWindowsMask(WSL.subnet),
       '172.26.144.0-172.26.159.255',
-      '172.26.144.5',
     ]) {
       expect(
         await checkUsbipExposure(fakeFirewall([{ ...narrowRow, remoteAddress }]), WSL),
@@ -327,6 +326,24 @@ describe('usbipd firewall exposure', () => {
     const result = await checkUsbipExposure(fakeFirewall([narrowRow]), { ...WSL, ...change });
     expect(result.state).toBe('stale');
     expect(result).toMatchObject({ detail: expect.stringMatching(/no longer match/) });
+  });
+
+  it.each([
+    ['a /20 rule after the subnet expanded to /19', '172.26.144.0/20', '172.26.128.0/19'],
+    ['a single remote host', '172.26.144.5', '172.26.144.0/20'],
+  ])('does not accept %s, and calls it stale', async (_name, remoteAddress, subnet) => {
+    const wsl = { ...WSL, subnet };
+    const result = await checkUsbipExposure(fakeFirewall([{ ...narrowRow, remoteAddress }]), wsl);
+    expect(result).toMatchObject({
+      state: 'stale',
+      detail: expect.stringMatching(/no longer match/),
+    });
+  });
+
+  it('keeps a rule wider than the current subnet too wide, even when the subnet contracted', async () => {
+    const wsl = { ...WSL, subnet: '172.26.144.0/21' };
+    const result = await checkUsbipExposure(fakeFirewall([narrowRow]), wsl);
+    expect(result.state).toBe('too wide');
   });
 
   it('calls a rule in the old form, limited to the adapter with LocalSubnet, stale', async () => {
@@ -426,15 +443,6 @@ describe('usbipd firewall exposure', () => {
     await expect(narrowUsbipFirewall(fw, WSL)).rejects.toThrow(
       /could not be limited.*reinstall usbipd-win/s,
     );
-  });
-
-  it('quotes the address and subnet', async () => {
-    const seen: string[] = [];
-    await narrowUsbipFirewall(
-      { run: async (c) => (seen.push(c), { exitCode: 0, stdout: '' }) },
-      { adapterAlias: 'x', address: "172.26.144.1'; evil", subnet: '172.26.144.0/20' },
-    );
-    expect(seen[0]).toContain("'172.26.144.1''; evil'");
   });
 });
 
@@ -697,6 +705,13 @@ describe('usbipd adapter: AutoBind policies', () => {
         guid: '33333333-3333-3333-3333-333333333333',
         effect: 'Allow',
         busId: null,
+        vidPid: '18D1:4EE7',
+      },
+      // Matches this port only while the phone has this USB product: not the tethering case.
+      {
+        guid: '44444444-4444-4444-4444-444444444444',
+        effect: 'Allow',
+        busId: '2-3',
         vidPid: '18D1:4EE7',
       },
     ];

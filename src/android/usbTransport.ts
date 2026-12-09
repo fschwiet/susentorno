@@ -187,8 +187,11 @@ export function createUsbTransport({
         record?.save(serial);
         mayBeAttached = true;
         try {
-          await usb.attach(located.busId);
-          busId = located.busId;
+          // The slow steps above can let another device take the port, so what is on it is
+          // looked up again, and only a device with the serial is ever attached.
+          const target = await locate();
+          await usb.attach(target.busId);
+          busId = target.busId;
         } catch (error) {
           // Unplugged meanwhile is absence, and a phone another Windows program has open waits
           // for that program. Anything else is a fault.

@@ -1269,6 +1269,100 @@ describe('proxy loss recovery', () => {
     expect(count(messages(h, 'log'), 'the proxy is back')).toBe(1);
   });
 
+  it('cancels a docker command and exits at the limit even if cleanup commands never return', async () => {
+    const h = makeHarness({ accessToken: 'A', expiresAt: 60 * MIN });
+    const exit = runHostingLoop(lossConfig(h), h.deps);
+    let exited = false;
+    void exit.then(() => (exited = true));
+    await flush();
+    servingColors(h, (color) => color !== 'blue');
+    const signals: AbortSignal[] = [];
+    h.mocks.bringUpColor.mockImplementation((_c: Color, _p: ColorPorts, signal: AbortSignal) => {
+      signals.push(signal);
+      return new Promise<void>(() => {});
+    });
+    h.mocks.stopColor.mockImplementation(() => new Promise<void>(() => {}));
+
+    await vi.advanceTimersByTimeAsync(CHECK_MS * 3);
+    await vi.advanceTimersByTimeAsync(LIMIT_MS + 1_000);
+    await flush();
+
+    expect(exited).toBe(true);
+    await expect(exit).resolves.toBe(1);
+    expect(signals.length).toBeGreaterThan(0);
+    expect(signals.every((signal) => signal.aborted)).toBe(true);
+  });
+
+  it('brings the proxy up from policy that changed while an attempt was starting', async () => {
+    const h = makeHarness({ accessToken: 'A', expiresAt: 60 * MIN });
+    void runHostingLoop(lossConfig(h), h.deps);
+    await flush();
+    servingColors(h, (color) => color !== 'blue');
+    let release!: () => void;
+    h.mocks.bringUpColor.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (release = resolve)),
+    );
+    h.mocks.buildConfig.mockClear();
+    h.mocks.setActiveBackend.mockClear();
+    await vi.advanceTimersByTimeAsync(CHECK_MS * 3);
+
+    h.allowlist.value = VALID_ALLOWLIST.replace('pypi.org:443', 'pypi.org:443\nexample.org:443');
+    h.fireAllowlist();
+    release();
+    await vi.advanceTimersByTimeAsync(10_000);
+    await flush();
+
+    expect(h.mocks.setActiveBackend).toHaveBeenCalledTimes(1);
+    const lastBuild = h.mocks.buildConfig.mock.calls.length - 1;
+    expect(h.mocks.buildConfig.mock.calls[lastBuild][0].passthrough).toContain('example.org:443');
+    const servedPorts = h.mocks.setActiveBackend.mock.calls[0][0];
+    const lastPorts = (await h.mocks.allocatePorts.mock.results.at(-1)!.value) as ColorPorts;
+    expect(servedPorts).toEqual(lastPorts);
+    expect(h.mocks.buildConfig.mock.invocationCallOrder.at(-1)!).toBeLessThan(
+      h.mocks.bringUpColor.mock.invocationCallOrder.at(-1)!,
+    );
+    expect(messages(h, 'log').join('\n')).not.toContain('restarting proxy');
+    expect(count(messages(h, 'log'), 'the proxy is back')).toBe(1);
+  });
+
+  it('does not treat one negative check after a failed swap as a loss', async () => {
+    const h = makeHarness({ accessToken: 'A', expiresAt: 60 * MIN });
+    void runHostingLoop(lossConfig(h), h.deps);
+    await flush();
+    h.mocks.bringUpColor.mockRejectedValueOnce(new Error('compose failed'));
+    h.mocks.isColorServing.mockResolvedValueOnce(false);
+    h.mocks.bringUpColor.mockClear();
+
+    h.creds.value = { accessToken: 'B', expiresAt: 60 * MIN };
+    h.fireCredentials();
+    await vi.advanceTimersByTimeAsync(CHECK_MS * 2);
+    await flush();
+
+    expect(count(messages(h, 'log'), 'the proxy is down')).toBe(0);
+  });
+
+  it('accepts the original color serving again during recovery and re-attaches its log', async () => {
+    const h = makeHarness({ accessToken: 'A', expiresAt: 60 * MIN });
+    const exit = runHostingLoop(lossConfig(h), h.deps);
+    let exited = false;
+    void exit.then(() => (exited = true));
+    await flush();
+    let blueUp = false;
+    servingColors(h, (color) => color !== 'blue' || blueUp);
+    h.mocks.bringUpColor.mockRejectedValue(new Error('docker is not running'));
+    await vi.advanceTimersByTimeAsync(CHECK_MS * 3 + 500);
+    h.mocks.startLogStream.mockClear();
+
+    blueUp = true;
+    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.advanceTimersByTimeAsync(LIMIT_MS * 2);
+    await flush();
+
+    expect(exited).toBe(false);
+    expect(h.mocks.startLogStream.mock.calls.map((c) => c[0])).toEqual(['blue']);
+    expect(count(messages(h, 'log'), 'the proxy is back')).toBe(1);
+  });
+
   it('reports no loss for an ordinary swap or for shutdown', async () => {
     const h = makeHarness({ accessToken: 'A', expiresAt: 60 * MIN });
     const exit = runHostingLoop(lossConfig(h), h.deps);

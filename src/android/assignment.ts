@@ -129,12 +129,13 @@ export function clearAndroidAssignment(
  * operator added, and so that the record is not replaced with the assignment's keys.
  */
 const POLICY_RECORD = 'usb-policy.json';
-const POLICY_GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** A usbipd policy's GUID. */
+export const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function readPolicyFile(file: string): string | undefined {
   try {
     const guid = (JSON.parse(readFileSync(file, 'utf8')) as { guid?: unknown } | null)?.guid;
-    return typeof guid === 'string' && POLICY_GUID.test(guid) ? guid.toLowerCase() : undefined;
+    return typeof guid === 'string' && GUID.test(guid) ? guid.toLowerCase() : undefined;
   } catch {
     return undefined;
   }
@@ -162,7 +163,11 @@ export function clearPolicyRecord(paths: EnvPaths, isolationName: string | undef
   rmSync(join(assignmentDir(paths, isolationName), POLICY_RECORD), { force: true });
 }
 
-/** Whether the saved assignment of any other host network in this environment records this policy. */
+/**
+ * Whether the saved assignment of any other host network in this environment records this policy.
+ * Only this environment's assignments can be seen: another environment's are in its own
+ * `.susentorno` (ADR 0007), so a policy that one of them relies on may still be removed.
+ */
 export function policyRecordedElsewhere(
   paths: EnvPaths,
   isolationName: string | undefined,

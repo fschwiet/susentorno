@@ -503,8 +503,8 @@ export function registerRunHosting(program: Command): void {
               sans,
             ),
           allocatePorts: allocateColorPorts,
-          bringUpColor: (color: Color, ports: ColorPorts) =>
-            bringUpColor(color, ports, paths.proxy, dirname(paths.root)),
+          bringUpColor: (color: Color, ports: ColorPorts, signal?: AbortSignal) =>
+            bringUpColor(color, ports, paths.proxy, dirname(paths.root), signal),
           waitColorReady: (
             color: Color,
             ports: ColorPorts,
@@ -524,7 +524,7 @@ export function registerRunHosting(program: Command): void {
               timeoutMs,
               signal,
             ),
-          stopColor: (color: Color) => stopColor(color, paths.proxy),
+          stopColor: (color: Color, signal?: AbortSignal) => stopColor(color, paths.proxy, signal),
           watch: watchFile,
           startLogStream: (color: Color, onLine, onEnd) => {
             logHandles.set(color, startLogStream(`envoy_${color}`, paths.proxy, onLine, onEnd));

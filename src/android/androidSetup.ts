@@ -29,6 +29,7 @@ import type { DockerCli } from './dockerCli';
 import { detachAssignedPhone } from './usbTransport';
 import {
   checkUsbipExposure,
+  type CreatedPolicy,
   findHostAdbProcesses,
   findWslNetwork,
   narrowUsbipFirewall,
@@ -106,7 +107,7 @@ export interface UsbAssignOutcome {
   /** Set when that unbind failed; the previous phone is still shared. */
   previousPhoneError?: string;
   /** The AutoBind policy for the phone's USB port: made by this run, or already there. */
-  policy: { guid: string; created: boolean };
+  policy: CreatedPolicy;
   /** An earlier policy of this assignment that was removed because the phone is on another port now. */
   earlierPolicyRemoved?: string;
   /** Set when removing the earlier policy failed; it still exists. */
@@ -194,7 +195,7 @@ async function assignUsbPhone(
 
   const bound = await usb.bind(serial);
   let saved: SavedAssignment;
-  let policy: { guid: string; created: boolean } | undefined;
+  let policy: CreatedPolicy | undefined;
   try {
     // So that hosting can attach the phone whatever USB product it comes back as, such as under tethering.
     policy = await usb.ensureAutoBindPolicy(bound.busId);
@@ -214,6 +215,18 @@ async function assignUsbPhone(
     });
   }
 
+  const outcome: UsbAssignOutcome = {
+    busId: bound.busId,
+    newlyBound: bound.newlyBound,
+    staleRemoved: bound.staleRemoved,
+    warnings: bound.warnings,
+    wsl,
+    adbProcesses: [],
+    policy: policy!,
+  };
+  // Before any later step that can fail, so --clear finds a policy this run made.
+  await recordPolicy(deps, isolationName, policy!, outcome);
+
   try {
     await replaceAdbFirewallRule(deps.exec, adbRule);
   } catch (error) {
@@ -225,16 +238,7 @@ async function assignUsbPhone(
     throw error;
   }
 
-  const outcome: UsbAssignOutcome = {
-    busId: bound.busId,
-    newlyBound: bound.newlyBound,
-    staleRemoved: bound.staleRemoved,
-    warnings: bound.warnings,
-    wsl,
-    adbProcesses: await findHostAdbProcesses(deps.exec),
-    policy: policy!,
-  };
-  await recordPolicy(deps, isolationName, policy, outcome);
+  outcome.adbProcesses = await findHostAdbProcesses(deps.exec);
   if (previous !== undefined && !sameSerial(previous, serial)) {
     try {
       await usb.unbind(previous);
@@ -261,15 +265,15 @@ function previousUsbSerial(
 }
 
 /**
- * Records the policy as susentorno's when this run made it, or when a saved assignment on this
- * host already relies on it, so that clearing removes it only when no one else does. A policy
+ * Records the policy as susentorno's when this run made it, or when a saved assignment of this
+ * environment already relies on it, so that clearing removes it only when no one else does. A policy
  * the operator added is never recorded. An earlier policy of this assignment, for a port the
  * phone is no longer on, is removed.
  */
 async function recordPolicy(
   deps: AndroidSetupDeps,
   isolationName: string | undefined,
-  policy: { guid: string; created: boolean },
+  policy: CreatedPolicy,
   outcome: UsbAssignOutcome,
 ): Promise<void> {
   const earlier = readPolicyRecord(deps.paths, isolationName);
@@ -291,7 +295,7 @@ export type PolicyRemoval =
   | { kind: 'failed'; guid: string; error: string };
 
 /**
- * Removes the policy recorded for this assignment, unless another saved assignment on this host
+ * Removes the policy recorded for this assignment, unless another saved assignment of this environment
  * records it too. A policy that is already gone counts as removed. The record goes with it,
  * except when removal fails, so a rerun of `--clear` can try again.
  */

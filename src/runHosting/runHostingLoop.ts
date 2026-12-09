@@ -59,8 +59,8 @@ export interface RunHostingDeps {
   ensureLeaf: (sans: string[]) => string;
   /** Allocate three distinct free loopback ports for the next color to bring up. */
   allocatePorts: () => Promise<ColorPorts>;
-  /** Recreate the given color's container with fresh configuration, published on `ports`. */
-  bringUpColor: (color: Color, ports: ColorPorts) => Promise<void>;
+  /** Recreate the given color's container with fresh configuration, published on `ports`. `signal` cancels the underlying command. */
+  bringUpColor: (color: Color, ports: ColorPorts, signal?: AbortSignal) => Promise<void>;
   /** Poll the color's own admin /ready; ready once it serves, else exited/timeout. */
   waitColorReady: (
     color: Color,
@@ -76,8 +76,8 @@ export interface RunHostingDeps {
   beginColorDrain: (ports: ColorPorts) => Promise<boolean>;
   /** Wait for the old color's connections to drain, force-closing at timeout. */
   drainBackend: (ports: ColorPorts, timeoutMs: number, signal: AbortSignal) => Promise<void>;
-  /** Stop the given color's container. */
-  stopColor: (color: Color) => Promise<void>;
+  /** Stop the given color's container. `signal` cancels the underlying command. */
+  stopColor: (color: Color, signal?: AbortSignal) => Promise<void>;
   /** File watcher; used for each channel's credentials file and the allowlist. */
   watch: (path: string, onEvent: () => void) => { close: () => void };
   /** `onEnd` is called when the follow ends by itself, including after a deliberate stop. */
@@ -123,6 +123,8 @@ export function runHostingLoop(config: RunHostingConfig, deps: RunHostingDeps): 
     let lostSince: number | null = null;
     let lastRecoveryError = 'the proxy did not become ready';
     let failedChecks = 0;
+    /** A policy or credential event arrived while the active color was lost. */
+    let changedDuringOutage = false;
     let checking = false;
     let activeLogEnded = false;
     let monitorTimer: ReturnType<typeof setInterval> | null = null;
@@ -210,15 +212,21 @@ export function runHostingLoop(config: RunHostingConfig, deps: RunHostingDeps): 
     );
 
     /**
-     * Wait for `promise` for at most `ms`, so a Docker command that hangs cannot hold
-     * hosting up. Failures and the shutdown signal come back as a value, never a throw.
+     * Run `run` for at most `ms`, so a Docker command that hangs cannot hold hosting up.
+     * Its signal aborts when the time is up or hosting stops, which cancels the command's
+     * child process. Failures and the shutdown signal come back as a value, never a throw.
      */
-    const bounded = <T>(promise: Promise<T>, ms: number): Promise<Bounded<T>> =>
+    const bounded = <T>(
+      run: (signal: AbortSignal) => Promise<T>,
+      ms: number,
+    ): Promise<Bounded<T>> =>
       new Promise<Bounded<T>>((done) => {
         if (shutdownAbort.signal.aborted) return done({ ok: false, reason: 'stopping' });
+        const cancel = new AbortController();
         const finish = (result: Bounded<T>): void => {
           clearTimeout(timer);
           shutdownAbort.signal.removeEventListener('abort', onAbort);
+          if (!result.ok) cancel.abort();
           done(result);
         };
         const onAbort = (): void => finish({ ok: false, reason: 'stopping' });
@@ -227,7 +235,13 @@ export function runHostingLoop(config: RunHostingConfig, deps: RunHostingDeps): 
           Math.max(ms, 0),
         );
         shutdownAbort.signal.addEventListener('abort', onAbort, { once: true });
-        promise.then(
+        let started: Promise<T>;
+        try {
+          started = run(cancel.signal);
+        } catch (err) {
+          return finish({ ok: false, reason: errorText(err) });
+        }
+        started.then(
           (value) => finish({ ok: true, value }),
           (err: unknown) => finish({ ok: false, reason: errorText(err) }),
         );
@@ -235,7 +249,7 @@ export function runHostingLoop(config: RunHostingConfig, deps: RunHostingDeps): 
 
     const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
-    /** Begin an outage once; later calls while it lasts add nothing. Re-reads policy and credentials. */
+    /** Begin an outage once; later calls while it lasts add nothing. Recovery re-reads policy and credentials. */
     const declareLoss = (): void => {
       if (lostSince !== null || settled) return;
       lostSince = deps.now();
@@ -243,8 +257,7 @@ export function runHostingLoop(config: RunHostingConfig, deps: RunHostingDeps): 
       deps.log(
         `run-hosting: the proxy is down (${activeColor} stopped serving), so guests have no web access; trying to restore it`,
       );
-      pendingPolicy = true;
-      for (const channel of channels) dirtyChannels.add(channel);
+      changedDuringOutage = false;
       if (!restarting) void drainRestarts();
     };
 
@@ -266,7 +279,7 @@ export function runHostingLoop(config: RunHostingConfig, deps: RunHostingDeps): 
       const ports = activePorts;
       checking = true;
       try {
-        const result = await bounded(deps.isColorServing(color, ports), CHECK_TIMEOUT_MS);
+        const result = await bounded(() => deps.isColorServing(color, ports), CHECK_TIMEOUT_MS);
         // A swap or shutdown that ran meanwhile makes this answer stale.
         if (settled || restarting || color !== activeColor || lostSince !== null) return;
         if (result.ok && result.value) {
@@ -288,16 +301,33 @@ export function runHostingLoop(config: RunHostingConfig, deps: RunHostingDeps): 
       }
     };
 
-    /**
-     * Bring up the other color from the current policy and credentials and make it the
-     * active one, retrying until the loss has lasted `recoveryLimitMs`. Resolves true
-     * once serving, false when hosting is stopping or has gone fatal.
-     */
-    const recoverProxy = async (
-      appliedChannels: CredentialChannel[],
+    /** Make `color` the one serving: flip the gateway, commit what it was started with, follow its log. */
+    const activate = (
+      color: Color,
+      ports: ColorPorts,
+      applied: CredentialChannel[],
       clearUnique: boolean,
-    ): Promise<boolean> => {
+    ): void => {
+      deps.setActiveBackend(ports);
+      activeColor = color;
+      activePorts = ports;
+      for (const channel of applied) channel.commit();
+      if (clearUnique) unique.clear();
+      startActiveLogStream(color);
+    };
+
+    /**
+     * Restore service for the lost color, retrying until the loss has lasted
+     * `recoveryLimitMs`: either the original color serves again by itself, or the other
+     * color is brought up from the policy and credentials as they are when the attempt
+     * starts. An attempt whose inputs changed meanwhile is dropped and redone, so what
+     * serves is never older than the inputs. Every Docker command is cancelled at the
+     * limit, which is the end of the loss too. Resolves true once serving, false when
+     * hosting is stopping or has gone fatal.
+     */
+    const recoverProxy = async (): Promise<boolean> => {
       const lostColor = activeColor;
+      const lostPorts = activePorts!;
       const idle = otherColor(lostColor);
       const deadline = lostSince! + recoveryLimitMs;
       for (;;) {
@@ -309,19 +339,50 @@ export function runHostingLoop(config: RunHostingConfig, deps: RunHostingDeps): 
           );
           return false;
         }
+        // Docker may restart the container by itself, even while we retry.
+        const back = await bounded(
+          () => deps.isColorServing(lostColor, lostPorts),
+          Math.min(CHECK_TIMEOUT_MS, remaining),
+        );
+        if (settled) return false;
+        if (back.ok && back.value) {
+          await bounded(() => deps.stopLogStream(lostColor), CLEANUP_TIMEOUT_MS);
+          if (settled) return false;
+          startActiveLogStream(lostColor);
+          // It may have started before an input that changed during the outage.
+          if (changedDuringOutage) {
+            pendingPolicy = true;
+            for (const channel of channels) dirtyChannels.add(channel);
+          }
+          lostSince = null;
+          failedChecks = 0;
+          deps.log(`run-hosting: the proxy is back — now serving ${activeColor}`);
+          return true;
+        }
+
+        pendingPolicy = false;
+        dirtyChannels.clear();
+        const inputs = gatherInputs(true, channels);
+        if (inputs === null || settled) return false;
+        let retryNow = false;
         const failure = await (async (): Promise<string | null> => {
-          const ports = await bounded(deps.allocatePorts(), remaining);
+          const left = (): number => deadline - deps.now();
+          const ports = await bounded(() => deps.allocatePorts(), left());
           if (!ports.ok) return ports.reason;
-          const up = await bounded(deps.bringUpColor(idle, ports.value), remaining);
+          const up = await bounded(
+            (signal) => deps.bringUpColor(idle, ports.value, signal),
+            left(),
+          );
           if (!up.ok) return up.reason;
           const ready = await bounded(
-            deps.waitColorReady(
-              idle,
-              ports.value,
-              Math.min(config.readyTimeoutMs, remaining),
-              shutdownAbort.signal,
-            ),
-            remaining,
+            () =>
+              deps.waitColorReady(
+                idle,
+                ports.value,
+                Math.min(config.readyTimeoutMs, left()),
+                shutdownAbort.signal,
+              ),
+            left(),
           );
           if (!ready.ok) return ready.reason;
           if (!ready.value.ready) {
@@ -330,30 +391,34 @@ export function runHostingLoop(config: RunHostingConfig, deps: RunHostingDeps): 
               : `the new proxy (${idle}) did not become ready`;
           }
           if (settled) return 'stopping';
-          deps.setActiveBackend(ports.value);
-          activeColor = idle;
-          activePorts = ports.value;
+          if (pendingPolicy || dirtyChannels.size > 0) {
+            retryNow = true;
+            return 'policy or credentials changed while the proxy was starting';
+          }
+          activate(idle, ports.value, inputs.appliedChannels, inputs.clearUnique);
           return null;
         })();
         if (settled) return false;
-        if (failure === null) break;
-        lastRecoveryError = failure;
-        await bounded(deps.stopColor(idle), CLEANUP_TIMEOUT_MS);
-        await sleep(
-          Math.min(recoveryRetryMs, Math.max(deadline - deps.now(), 0)),
-          shutdownAbort.signal,
-        );
+        if (failure === null) {
+          lostSince = null;
+          failedChecks = 0;
+          if (!settled) for (const channel of inputs.readableChannels) channel.armTimer();
+          // The lost color is gone; stop what is left of it so it cannot linger beside the new one.
+          await bounded(() => deps.stopLogStream(lostColor), CLEANUP_TIMEOUT_MS);
+          await bounded((signal) => deps.stopColor(lostColor, signal), CLEANUP_TIMEOUT_MS);
+          deps.log(`run-hosting: the proxy is back — now serving ${activeColor}`);
+          return true;
+        }
+        if (!retryNow) lastRecoveryError = failure;
+        const cleanupMs = Math.min(CLEANUP_TIMEOUT_MS, deadline - deps.now());
+        if (cleanupMs > 0) await bounded((signal) => deps.stopColor(idle, signal), cleanupMs);
+        if (!retryNow) {
+          await sleep(
+            Math.min(recoveryRetryMs, Math.max(deadline - deps.now(), 0)),
+            shutdownAbort.signal,
+          );
+        }
       }
-      for (const channel of appliedChannels) channel.commit();
-      if (clearUnique) unique.clear();
-      startActiveLogStream(idle);
-      lostSince = null;
-      failedChecks = 0;
-      // The lost color is gone; stop what is left of it so it cannot linger beside the new one.
-      await bounded(deps.stopLogStream(lostColor), CLEANUP_TIMEOUT_MS);
-      await bounded(deps.stopColor(lostColor), CLEANUP_TIMEOUT_MS);
-      deps.log(`run-hosting: the proxy is back — now serving ${activeColor}`);
-      return true;
     };
 
     const onLogLine = (color: Color, raw: string): void => {
@@ -410,9 +475,85 @@ export function runHostingLoop(config: RunHostingConfig, deps: RunHostingDeps): 
 
     const requestRestart = (source: CredentialChannel | 'policy'): void => {
       if (settled) return;
+      if (lostSince !== null) changedDuringOutage = true;
       if (source === 'policy') pendingPolicy = true;
       else dirtyChannels.add(source);
       if (!restarting) void drainRestarts();
+    };
+
+    interface GatheredInputs {
+      restartNeeded: boolean;
+      clearUnique: boolean;
+      appliedChannels: CredentialChannel[];
+      readableChannels: CredentialChannel[];
+      reasons: string[];
+    }
+
+    /**
+     * Read the policy (when `policyDirty`) and each channel's credentials as they are now,
+     * writing the config and secrets a new color must start from. Null after a fatal.
+     */
+    const gatherInputs = (
+      policyDirty: boolean,
+      channelsToRead: CredentialChannel[],
+    ): GatheredInputs | null => {
+      const gathered: GatheredInputs = {
+        restartNeeded: false,
+        clearUnique: false,
+        appliedChannels: [],
+        readableChannels: [],
+        reasons: [],
+      };
+      if (policyDirty) {
+        const allowlist = readParsedPolicy();
+        if (allowlist !== null) {
+          try {
+            applyPolicy(allowlist);
+          } catch (err) {
+            fatal(`failed to rebuild the proxy config: ${String(err)}`);
+            return null;
+          }
+          gathered.restartNeeded = true;
+          gathered.clearUnique = true; // wholesale reset, per design
+          gathered.reasons.push('policy changed');
+        }
+      }
+      for (const channel of channelsToRead) {
+        const result = channel.prepareRestart();
+        if (result.readable) gathered.readableChannels.push(channel);
+        else
+          deps.error(
+            `run-hosting: skipped ${channel.name} credentials event (unreadable or partial write)`,
+          );
+        if (result.restartNeeded) {
+          gathered.restartNeeded = true;
+          gathered.appliedChannels.push(channel);
+          gathered.reasons.push(
+            result.detail
+              ? `${channel.name} credentials changed (${result.detail})`
+              : `${channel.name} credentials changed`,
+          );
+        }
+      }
+      return gathered;
+    };
+
+    /** A swap that failed may have left no serving proxy at all; repeated failures are a loss. */
+    const checkActiveAfterFailedSwap = async (): Promise<void> => {
+      if (settled || activePorts === null) return;
+      const color = activeColor;
+      const ports = activePorts;
+      const result = await bounded(() => deps.isColorServing(color, ports), CHECK_TIMEOUT_MS);
+      if (settled) return;
+      if (result.ok && result.value) {
+        failedChecks = 0;
+        return;
+      }
+      failedChecks += 1;
+      if (failedChecks >= LOSS_AFTER_FAILED_CHECKS) {
+        failedChecks = 0;
+        declareLoss();
+      }
     };
 
     /**
@@ -420,64 +561,24 @@ export function runHostingLoop(config: RunHostingConfig, deps: RunHostingDeps): 
      * landing mid-restart only set pending flags/dirty entries; the while loop collapses
      * any burst into a single follow-up restart that re-reads every dirty source fresh.
      */
-    /** A swap that failed may have left no serving proxy at all; if so, that is a loss. */
-    const checkActiveAfterFailedSwap = async (): Promise<void> => {
-      if (settled || activePorts === null) return;
-      const result = await bounded(deps.isColorServing(activeColor, activePorts), CHECK_TIMEOUT_MS);
-      if (!settled && !(result.ok && result.value)) declareLoss();
-    };
-
     const drainRestarts = async (): Promise<void> => {
       restarting = true;
       try {
         while (!settled && (dirtyChannels.size > 0 || pendingPolicy || lostSince !== null)) {
+          if (lostSince !== null) {
+            if (!(await recoverProxy())) return;
+            continue;
+          }
           const policyDirty = pendingPolicy;
           const channelsThisPass = [...dirtyChannels];
           pendingPolicy = false;
           dirtyChannels.clear();
 
-          let restartNeeded = false;
-          let clearUnique = false;
-          const reasons: string[] = [];
+          const inputs = gatherInputs(policyDirty, channelsThisPass);
+          if (inputs === null) return;
+          const { restartNeeded, clearUnique, appliedChannels, readableChannels, reasons } = inputs;
 
-          if (policyDirty) {
-            const allowlist = readParsedPolicy();
-            if (allowlist !== null) {
-              try {
-                applyPolicy(allowlist);
-              } catch (err) {
-                fatal(`failed to rebuild the proxy config: ${String(err)}`);
-                return;
-              }
-              restartNeeded = true;
-              clearUnique = true; // wholesale reset, per design
-              reasons.push('policy changed');
-            }
-          }
-
-          const appliedChannels: CredentialChannel[] = [];
-          const readableChannels: CredentialChannel[] = [];
-          for (const channel of channelsThisPass) {
-            const result = channel.prepareRestart();
-            if (result.readable) readableChannels.push(channel);
-            else
-              deps.error(
-                `run-hosting: skipped ${channel.name} credentials event (unreadable or partial write)`,
-              );
-            if (result.restartNeeded) {
-              restartNeeded = true;
-              appliedChannels.push(channel);
-              reasons.push(
-                result.detail
-                  ? `${channel.name} credentials changed (${result.detail})`
-                  : `${channel.name} credentials changed`,
-              );
-            }
-          }
-
-          if (lostSince !== null) {
-            if (!(await recoverProxy(appliedChannels, clearUnique))) return;
-          } else if (restartNeeded && activePorts !== null) {
+          if (restartNeeded && activePorts !== null) {
             deps.log(`run-hosting: restarting proxy — ${reasons.join(', ')}`);
             const idle = otherColor(activeColor);
             const oldColor = activeColor;
@@ -514,12 +615,7 @@ export function runHostingLoop(config: RunHostingConfig, deps: RunHostingDeps): 
                 await checkActiveAfterFailedSwap();
               } else {
                 // Flip: new connections now go to the freshly-ready color.
-                deps.setActiveBackend(idlePorts);
-                activeColor = idle;
-                activePorts = idlePorts;
-                for (const channel of appliedChannels) channel.commit();
-                if (clearUnique) unique.clear();
-                startActiveLogStream(idle);
+                activate(idle, idlePorts, appliedChannels, clearUnique);
                 // After the flip, so a client told to reconnect reaches the new color.
                 // An old color that is already gone cannot confirm anything, and that is no news.
                 if (
@@ -660,11 +756,7 @@ export function runHostingLoop(config: RunHostingConfig, deps: RunHostingDeps): 
           );
           return;
         }
-        activeColor = 'blue';
-        activePorts = colorPorts;
-        deps.setActiveBackend(colorPorts);
-        for (const channel of channels) channel.commit();
-        startActiveLogStream('blue');
+        activate('blue', colorPorts, channels, false);
       } finally {
         restarting = false;
       }
