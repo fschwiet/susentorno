@@ -10,8 +10,8 @@ Follow the operator guide as written, and note anywhere it was wrong or unclear.
 
 - [x] The phone model, Android version, and actual approval steps are recorded.
 - [x] Host: `android-check` reports `PASS`.
-- [ ] Guest: discovery shows exactly the assigned phone, and a shell `echo` answers.
-- [ ] The guest probe still works after the phone has been locked and idle for 10 minutes with its usual settings.
+- [x] Guest: discovery shows exactly the assigned phone, and a shell `echo` answers.
+- [x] The guest probe still works after the phone has been locked and idle for 10 minutes with its usual settings.
 - [ ] After unplugging, access is lost. After replugging the same phone, it returns in the same run. Any action needed is recorded.
 - [ ] The same is true after a USB reset, tested separately.
 - [ ] Stopping hosting returns the phone to Windows, and a default restart exposes no ADB listener.
@@ -29,6 +29,8 @@ Follow the operator guide as written, and note anywhere it was wrong or unclear.
 # Observations/issues
 
 ## `susentorno run-hosting --android` required elevated privileges
+
+Raised as [ticket 31](31-run-hosting-android-without-elevation.md). Item 19 (non-elevated start) is blocked on it.
 
 PS C:\my-susentorno> susentorno run-hosting --android
 run-hosting: upstream trust bundle: 145 public roots (node v24.17.0) + 21 ambient = 166 (0 disallowed, 0 skipped)
@@ -54,3 +56,19 @@ run-hosting: ADB waiting for phone (USB phone R8YL11ABCDL): the assigned serial 
 run-hosting: ADB awaiting authorization (USB phone R8YL11ABCDL). Unlock it and approve the ADB key.
 run-hosting: ADB ready (USB phone R8YL11ABCDL). Guests on this Internal switch can use it. To end access, disconnect it or stop run-hosting.
 </output>
+
+## Comments
+
+### Guest evidence (2026-12-09 10:12, Windows 11 guest)
+
+`adb -H 127.0.0.1 -P 15037 devices -l`:
+
+```
+R8YL11ABCDL   device usb:1-1 product:a07ub model:SM_A075M device:a07 transport_id:1
+```
+
+Exactly one device. `adb shell echo hello-from-guest` answered `hello-from-guest`. Model SM-A075M, Android 17.
+
+### Guest probe after 10 minutes locked and idle (2026-12-09 10:23)
+
+The phone was already locked with the screen off (`isKeyguardShowing=true`, `mWakefulness=Dozing`, screen-off timeout 30 s) when the 10-minute wait began at about 10:13. It was not touched during the wait. At 10:23:41 the probe still showed `R8YL11ABCDL device usb:1-1`, `adb shell echo` answered `idle-probe-ok`, and the phone was still locked and dozing. **Pass.** No approval prompt or other action was needed.
