@@ -18,6 +18,7 @@ import {
   installerRow,
   PIXEL,
   WSL,
+  asWindowsMask,
   type FakeDevice,
 } from '../android/fakeUsbipd';
 
@@ -135,7 +136,10 @@ function fakeHost(devices: FakeDevice[] = [PIXEL]) {
 
 const narrowed = (host: ReturnType<typeof fakeHost>) =>
   host.firewall.rows.every(
-    (r) => r.interfaceAlias === WSL.adapterAlias && r.localAddress === WSL.address,
+    (r) =>
+      r.interfaceAlias === 'Any' &&
+      r.localAddress === WSL.address &&
+      r.remoteAddress === asWindowsMask(WSL.subnet),
   );
 
 describe('android-setup assigns a USB phone', () => {
@@ -149,7 +153,8 @@ describe('android-setup assigns a USB phone', () => {
     const output = host.all();
     expect(output).toContain(`USB phone ${SERIAL}`);
     expect(output).toContain('2-3');
-    expect(output).toContain(WSL.adapterAlias);
+    expect(output).toContain(WSL.subnet);
+    expect(output).toContain(WSL.address);
     expect(output).not.toContain('PRIVATE KEY');
     expect(host.err).toEqual([]);
   });
@@ -292,6 +297,7 @@ describe('android-setup when a step fails partway', () => {
       displayName: 'Open USBIP',
       interfaceAlias: 'Any',
       localAddress: 'Any',
+      remoteAddress: 'Any',
     });
     expect(await host.run({ serial: SERIAL })).toBe(1);
     expect(host.err.join('\n')).toMatch(/not confirmed.*'Open USBIP'.*unbound again/s);
@@ -320,6 +326,7 @@ describe('android-setup when a step fails partway', () => {
       displayName: 'Open USBIP',
       interfaceAlias: 'Any',
       localAddress: 'Any',
+      remoteAddress: 'Any',
     });
     expect(await host.run({ serial: 'R58M1234567' })).toBe(1);
     expect(host.assignment()).toEqual(before);
@@ -354,6 +361,23 @@ describe('android-setup rerun and replacement', () => {
     expect(narrowed(host)).toBe(true);
     expect(host.adbRules).toHaveLength(1);
     expect(host.out.join('\n')).toContain('kept its keys');
+  });
+
+  it('converts a rule in the earlier, interface-limited form and keeps every key', async () => {
+    const host = fakeHost();
+    await host.run({ serial: SERIAL });
+    const before = host.assignment();
+    host.firewall.rows = [
+      {
+        ...installerRow,
+        interfaceAlias: WSL.adapterAlias,
+        localAddress: WSL.address,
+        remoteAddress: 'LocalSubnet',
+      },
+    ];
+    expect(await host.run({ serial: SERIAL })).toBe(0);
+    expect(host.assignment()).toEqual(before);
+    expect(narrowed(host)).toBe(true);
   });
 
   it('does the same when the phone now appears as a different USB product', async () => {

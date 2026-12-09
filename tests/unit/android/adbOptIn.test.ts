@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { confirmAdbOptIn } from '../../../src/android/adbOptIn';
 import type { DockerCli, DockerResult } from '../../../src/android/dockerCli';
 import { createUsbipd } from '../../../src/android/usbipd';
-import { fakeUsbipd, installerRow, WSL } from './fakeUsbipd';
+import { fakeUsbipd, installerRow, narrowRow, WSL } from './fakeUsbipd';
 import { androidAssignmentFile, saveAndroidAssignment } from '../../../src/android/assignment';
 import { PromptEndedError } from '../../../src/cliPrompt';
 import { envPaths } from '../../../src/envPaths';
@@ -190,7 +190,7 @@ describe('a USB assignment', () => {
   beforeEach(() => {
     saveAndroidAssignment(envPaths(cwd), 'test', PHONE);
     host = fakeUsbipd([]);
-    usbRows = [{ ...installerRow, interfaceAlias: WSL.adapterAlias, localAddress: WSL.address }];
+    usbRows = [narrowRow];
   });
 
   const optInUsb = (phoneOffline = true) =>
@@ -213,7 +213,9 @@ describe('a USB assignment', () => {
         ask: undefined,
         docker,
         usb: createUsbipd((args) => host.run(args)),
-        interfaces: { [WSL.adapterAlias]: [{ family: 'IPv4', address: WSL.address }] } as never,
+        interfaces: {
+          [WSL.adapterAlias]: [{ family: 'IPv4', address: WSL.address, netmask: '255.255.240.0' }],
+        } as never,
       },
     );
 
@@ -235,6 +237,19 @@ describe('a USB assignment', () => {
   it.each([
     ['too wide', () => (usbRows = [installerRow]), /admit TCP 3240 beyond the WSL network/],
     ['missing', () => (usbRows = []), /no enabled inbound firewall rule/],
+    [
+      'in the old, interface-limited form',
+      () =>
+        (usbRows = [
+          { ...installerRow, interfaceAlias: WSL.adapterAlias, localAddress: WSL.address },
+        ]),
+      /no longer match the current WSL network/,
+    ],
+    [
+      'for another WSL address',
+      () => (usbRows = [{ ...narrowRow, localAddress: '172.30.224.1' }]),
+      /no longer match the current WSL network/,
+    ],
   ])(
     'refuses when the USB/IP firewall rule is %s, and says to rerun android-setup',
     async (_name, arrange, detail) => {

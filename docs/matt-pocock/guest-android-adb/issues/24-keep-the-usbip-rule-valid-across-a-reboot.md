@@ -6,14 +6,14 @@
 
 **Category:** bug
 
-**Status:** ready-for-agent
+**Status:** ready-for-review
 
 Found in [ticket 22](22-check-the-usb-assumptions-on-the-physical-host.md). After one reboot the WSL adapter had the same name and address but a new interface GUID. The `usbipd` rule still held the old GUID, so hosting refused to start and `usbipd attach` failed. `android-setup` repaired it. `wsl --shutdown` and Docker Desktop restarts did not change the GUID.
 
 The choice affects how USB/IP is confined (rerun by the operator, repair at hosting start, which needs elevation, or a rule not tied to the interface), so decide that first.
 
 - [x] The behaviour after a reboot is decided (see the agent brief below).
-- [ ] It is implemented, or `setup-android.md` tells the operator to rerun `android-setup` after each reboot.
+- [x] It is implemented, or `setup-android.md` tells the operator to rerun `android-setup` after each reboot.
 - [ ] Checked across a real reboot (done by the maintainer in [ticket 23](23-accept-the-feature-on-the-physical-host.md), not by the agent).
 
 ## Comments
@@ -72,12 +72,12 @@ If the guest can connect in any of these cases, stop. Record the evidence here, 
 **Acceptance criteria:**
 
 - [x] Recorded evidence shows that WSL can connect through a rule with these limits, and that a guest on the Internal switch cannot: with its own address, with an added route to the WSL address through the Internal-switch host address, and with a faked source address in the WSL subnet.
-- [ ] After `android-setup`, the effective `usbipd` rule has no interface limit, and its local and remote addresses are the WSL host address and WSL subnet.
-- [ ] The check passes when the WSL adapter's GUID changes but its address and subnet do not.
-- [ ] The check refuses a remote scope of `Any`, `LocalSubnet`, or any range beyond the WSL subnet, a local address other than the WSL host address, and rules it cannot read.
-- [ ] A changed WSL address or subnet gives the stale-rule message, not the too-wide one.
-- [ ] The operator guide describes the new scope, explains both refusals, and says when a rerun is still needed.
-- [ ] Tests are placed according to the test tier guide, and the affected tiers pass.
+- [x] After `android-setup`, the effective `usbipd` rule has no interface limit, and its local and remote addresses are the WSL host address and WSL subnet.
+- [x] The check passes when the WSL adapter's GUID changes but its address and subnet do not.
+- [x] The check refuses a remote scope of `Any`, `LocalSubnet`, or any range beyond the WSL subnet, a local address other than the WSL host address, and rules it cannot read.
+- [x] A changed WSL address or subnet gives the stale-rule message, not the too-wide one.
+- [x] The operator guide describes the new scope, explains both refusals, and says when a rerun is still needed.
+- [x] Tests are placed according to the test tier guide, and the affected tiers pass.
 
 **Out of scope:**
 

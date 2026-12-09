@@ -213,7 +213,7 @@ function reportAssigned(env: AndroidSetupEnvironment, result: AssignDeviceResult
   if (!usb) return;
   env.out(
     `  usbipd-win: ${usb.newlyBound ? 'bound' : 'was already bound:'} bus ${usb.busId}. USB/IP (TCP 3240) is limited to ` +
-      `${usb.wsl.adapterAlias} (${usb.wsl.address}), and the effective firewall rules were read back to confirm it.`,
+      `the WSL network ${usb.wsl.subnet} (host address ${usb.wsl.address}), and the effective firewall rules were read back to confirm it.`,
   );
   if (usb.staleRemoved > 0) {
     env.out(

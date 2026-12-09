@@ -15,12 +15,15 @@ import {
   type UsbipdRun,
 } from '../../../src/android/usbipd';
 import {
+  asWindowsMask,
+  capturedRule,
   fakeFirewall,
   fakeUsbipd,
   GUID_A,
   HELD_ATTACH_OUTPUT,
   OTHER_ATTACH_FAILURE,
   installerRow,
+  narrowRow,
   PIXEL,
   WSL,
 } from './fakeUsbipd';
@@ -247,19 +250,100 @@ describe('usbipd adapter: unbinding', () => {
  * ------------------------------------------------------------------------- */
 
 describe('usbipd firewall exposure', () => {
-  it("finds the installer's CAPTURED rule too wide, and narrows it to the WSL path", async () => {
+  it("finds the installer's CAPTURED rule too wide, and narrows it to the WSL addresses", async () => {
     const fw = fakeFirewall([installerRow]);
     expect(await checkUsbipExposure(fw, WSL)).toMatchObject({ state: 'too wide' });
     await narrowUsbipFirewall(fw, WSL);
     expect(await checkUsbipExposure(fw, WSL)).toEqual({ state: 'narrow' });
+    expect(fw.rows[0]).toMatchObject({
+      interfaceAlias: 'Any',
+      localAddress: WSL.address,
+      remoteAddress: asWindowsMask(WSL.subnet),
+    });
   });
 
-  it('fails closed when another enabled rule admits USB/IP more widely', async () => {
-    const narrowed = {
+  it('clears an interface limit an earlier version set', async () => {
+    const fw = fakeFirewall([{ ...installerRow, interfaceAlias: 'Ethernet 2' }]);
+    await narrowUsbipFirewall(fw, WSL);
+    expect(fw.rows[0].interfaceAlias).toBe('Any');
+  });
+
+  it('stays narrow when the WSL adapter is recreated with the same address and subnet', async () => {
+    // The rule holds no adapter identity, so there is nothing for a new interface GUID to invalidate.
+    const fw = fakeFirewall([narrowRow]);
+    expect(await checkUsbipExposure(fw, { ...WSL, adapterAlias: 'vEthernet (WSL 2)' })).toEqual({
+      state: 'narrow',
+    });
+  });
+
+  it('reads the subnet by meaning, whether Windows writes a prefix length, a mask or a range', async () => {
+    for (const remoteAddress of [
+      WSL.subnet,
+      asWindowsMask(WSL.subnet),
+      '172.26.144.0-172.26.159.255',
+      '172.26.144.5',
+    ]) {
+      expect(
+        await checkUsbipExposure(fakeFirewall([{ ...narrowRow, remoteAddress }]), WSL),
+        remoteAddress,
+      ).toEqual({ state: 'narrow' });
+    }
+  });
+
+  it.each([
+    ['Any', 'Any'],
+    ['LocalSubnet', 'LocalSubnet'],
+    ['a wider prefix', '172.26.0.0/16'],
+    ['a wider mask', '172.26.0.0/255.255.0.0'],
+    ['a range past the subnet', '172.26.144.0-172.26.160.1'],
+    ['a list with the LAN in it', `${asWindowsMask(WSL.subnet)},192.168.67.0/255.255.255.0`],
+    ['an unreadable value', 'DNS'],
+  ])('refuses a remote scope of %s as too wide', async (_name, remoteAddress) => {
+    const result = await checkUsbipExposure(fakeFirewall([{ ...narrowRow, remoteAddress }]), WSL);
+    expect(result).toMatchObject({ state: 'too wide', detail: expect.stringContaining('usbipd') });
+  });
+
+  it.each([['Any'], ['172.26.144.1,172.26.144.2'], ['LocalSubnet'], ['172.26.144.0/20'], ['']])(
+    'refuses a local address of %j as too wide',
+    async (localAddress) => {
+      expect(
+        await checkUsbipExposure(fakeFirewall([{ ...narrowRow, localAddress }]), WSL),
+      ).toMatchObject({ state: 'too wide' });
+    },
+  );
+
+  it('does not accept another single host address as the WSL host', async () => {
+    const other = { ...narrowRow, localAddress: '172.26.144.2' };
+    expect(await checkUsbipExposure(fakeFirewall([other]), WSL)).toMatchObject({ state: 'stale' });
+  });
+
+  it.each([
+    ['the address changed', { address: '172.26.144.9' }],
+    ['the subnet moved', { address: '172.30.224.1', subnet: '172.30.224.0/20' }],
+  ])('calls the rule stale, not too wide, when %s', async (_name, change) => {
+    const result = await checkUsbipExposure(fakeFirewall([narrowRow]), { ...WSL, ...change });
+    expect(result.state).toBe('stale');
+    expect(result).toMatchObject({ detail: expect.stringMatching(/no longer match/) });
+  });
+
+  it('calls a rule in the old form, limited to the adapter with LocalSubnet, stale', async () => {
+    const old = {
       ...installerRow,
       interfaceAlias: WSL.adapterAlias,
       localAddress: WSL.address,
+      remoteAddress: 'LocalSubnet',
     };
+    expect(await checkUsbipExposure(fakeFirewall([old]), WSL)).toMatchObject({ state: 'stale' });
+  });
+
+  it('refuses a rule limited to some other interface as too wide', async () => {
+    const other = { ...narrowRow, interfaceAlias: 'vEthernet (susentorno-internal)' };
+    expect(await checkUsbipExposure(fakeFirewall([other]), WSL)).toMatchObject({
+      state: 'too wide',
+    });
+  });
+
+  it('fails closed when another enabled rule admits USB/IP more widely', async () => {
     for (const other of [
       {
         ...installerRow,
@@ -275,6 +359,7 @@ describe('usbipd firewall exposure', () => {
         localPort: 'Any',
         program: 'Any',
         interfaceAlias: 'Any',
+        remoteAddress: 'Any',
       },
       {
         ...installerRow,
@@ -283,24 +368,19 @@ describe('usbipd firewall exposure', () => {
         interfaceAlias: 'vEthernet (susentorno-internal)',
       },
       {
-        ...narrowed,
+        ...narrowRow,
         name: 'w',
         displayName: 'Two adapters',
         interfaceAlias: `${WSL.adapterAlias}|Ethernet`,
       },
     ]) {
-      const result = await checkUsbipExposure(fakeFirewall([narrowed, other]), WSL);
+      const result = await checkUsbipExposure(fakeFirewall([narrowRow, other]), WSL);
       expect(result.state, other.displayName).toBe('too wide');
       expect(result).toMatchObject({ detail: expect.stringContaining(other.displayName) });
     }
   });
 
   it('ignores rules that cannot admit usbipd: disabled, outbound, blocking, UDP, another port or program', async () => {
-    const narrowed = {
-      ...installerRow,
-      interfaceAlias: WSL.adapterAlias,
-      localAddress: WSL.address,
-    };
     const wide = { ...installerRow, interfaceAlias: 'Any' };
     for (const harmless of [
       { ...wide, enabled: 'False' },
@@ -313,7 +393,7 @@ describe('usbipd firewall exposure', () => {
       { ...wide, service: 'Spooler' },
     ]) {
       expect(
-        await checkUsbipExposure(fakeFirewall([narrowed, harmless]), WSL),
+        await checkUsbipExposure(fakeFirewall([narrowRow, harmless]), WSL),
         JSON.stringify(harmless),
       ).toEqual({
         state: 'narrow',
@@ -329,6 +409,12 @@ describe('usbipd firewall exposure', () => {
     expect(
       await checkUsbipExposure({ run: async () => ({ exitCode: 0, stdout: '{"nope":1}' }) }, WSL),
     ).toMatchObject({ state: 'unknown' });
+    const noRemote = Object.fromEntries(
+      Object.entries(narrowRow).filter(([key]) => key !== 'remoteAddress'),
+    ) as Record<string, string>;
+    expect(await checkUsbipExposure(fakeFirewall([noRemote]), WSL)).toMatchObject({
+      state: 'unknown',
+    });
   });
 
   it('refuses to narrow a rule that is not there', async () => {
@@ -339,18 +425,19 @@ describe('usbipd firewall exposure', () => {
     );
   });
 
-  it('quotes the adapter name and address', async () => {
+  it('quotes the address and subnet', async () => {
     const seen: string[] = [];
     await narrowUsbipFirewall(
       { run: async (c) => (seen.push(c), { exitCode: 0, stdout: '' }) },
-      { adapterAlias: "vEthernet (WSL); evil'", address: '172.26.144.1' },
+      { adapterAlias: 'x', address: "172.26.144.1'; evil", subnet: '172.26.144.0/20' },
     );
-    expect(seen[0]).toContain("'vEthernet (WSL); evil'''");
+    expect(seen[0]).toContain("'172.26.144.1''; evil'");
   });
 });
 
 describe('usbipd WSL network and host adb', () => {
-  const nic = (address: string) => [{ address, family: 'IPv4', internal: false }] as never;
+  const nic = (address: string, netmask = '255.255.240.0') =>
+    [{ address, netmask, family: 'IPv4', internal: false }] as never;
 
   it('finds the one WSL network', () => {
     expect(
@@ -359,6 +446,15 @@ describe('usbipd WSL network and host adb', () => {
         'vEthernet (WSL (Hyper-V firewall))': nic('172.26.144.1'),
       }),
     ).toEqual(WSL);
+  });
+
+  it('derives the subnet from the adapter address and mask', () => {
+    expect(
+      findWslNetwork({ 'vEthernet (WSL)': nic('172.30.227.34', '255.255.240.0') }).subnet,
+    ).toBe('172.30.224.0/20');
+    expect(findWslNetwork({ 'vEthernet (WSL)': nic('10.1.2.3', '255.255.255.0') }).subnet).toBe(
+      '10.1.2.0/24',
+    );
   });
 
   it.each([
@@ -387,13 +483,21 @@ describe('usbipd firewall exposure against CAPTURED real rules', () => {
       new URL('../../fixtures/usbipd-win/captured-v5.3.0-activestore-rules.json', import.meta.url),
       'utf8',
     ),
-  ) as { wslStandIn: typeof WSL; before: unknown[]; after: unknown[] };
+  ) as { wslStandIn: typeof WSL; before: Record<string, unknown>[]; after: unknown[] };
+  // The capture predates the remote address. The installer rule's is the CAPTURED one, and the
+  // other rules, none of which admits usbipd.exe, get Any: only the usbipd rule's value is read.
+  const withRemote = (rows: Record<string, unknown>[]) =>
+    rows.map((row) => ({
+      ...row,
+      remoteAddress: row.displayName === 'usbipd' ? capturedRule.RemoteAddress : 'Any',
+    }));
   const readRows = (rows: unknown[]) => ({
     run: async () => ({ exitCode: 0, stdout: JSON.stringify(rows) }),
   });
+  const standIn = { ...captured.wslStandIn, subnet: '172.24.26.0/24' };
 
   it('finds the real installer rule too wide, and no other rule of a real Windows set in the way', async () => {
-    const result = await checkUsbipExposure(readRows(captured.before), captured.wslStandIn);
+    const result = await checkUsbipExposure(readRows(withRemote(captured.before)), standIn);
     // Only 'usbipd': the Start menu, Windows Security and other app-package rules, which also
     // allow Any port inbound, are limited to their package and never admit usbipd.exe.
     expect(result).toEqual({
@@ -402,17 +506,12 @@ describe('usbipd firewall exposure against CAPTURED real rules', () => {
     });
   });
 
-  it('confirms the rule after the real narrowing command ran', async () => {
-    expect(await checkUsbipExposure(readRows(captured.after), captured.wslStandIn)).toEqual({
-      state: 'narrow',
-    });
-  });
-
-  it('does not accept the same rules for a different WSL address', async () => {
-    const other = { ...captured.wslStandIn, address: '172.24.26.1' };
-    expect(await checkUsbipExposure(readRows(captured.after), other)).toMatchObject({
-      state: 'too wide',
-    });
+  it('finds a real rule set with the rule in the earlier, interface-limited form stale', async () => {
+    const result = await checkUsbipExposure(
+      readRows(withRemote(captured.after as Record<string, unknown>[])),
+      standIn,
+    );
+    expect(result).toMatchObject({ state: 'stale' });
   });
 });
 

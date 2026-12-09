@@ -175,6 +175,11 @@ async function createTransport(
       exec,
       findWslNetwork(interfaces ?? networkInterfaces()),
     );
+    if (exposure.state === 'stale') {
+      throw new AdbOptInError(
+        `The USB/IP firewall rule is out of date: ${exposure.detail}. Rerun ${setup} to update it.`,
+      );
+    }
     if (exposure.state !== 'narrow') {
       throw new AdbOptInError(
         `USB/IP is not confirmed to be limited to the WSL network (${exposure.detail}). ` +

@@ -512,17 +512,25 @@ function parseState(stdout: string): UsbipdDevice[] | null {
 /** The WSL 2 network, which is how `attach --wsl` reaches the host in NAT mode. */
 export interface WslNetwork {
   adapterAlias: string;
+  /** The host's address on the WSL network, which is where `attach --wsl` connects. */
   address: string;
+  /** The WSL network in CIDR form, derived from the adapter's address and mask: `172.30.224.0/20`. */
+  subnet: string;
 }
 
 export function findWslNetwork(interfaces: NodeJS.Dict<NetworkInterfaceInfo[]>): WslNetwork {
   const found = Object.entries(interfaces)
     .filter(([name]) => name.startsWith('vEthernet (WSL'))
-    .map(([name, infos]) => ({
-      adapterAlias: name,
-      address: infos?.find((info) => info.family === 'IPv4')?.address,
-    }))
-    .filter((entry): entry is WslNetwork => entry.address !== undefined);
+    .flatMap(([name, infos]) => {
+      const info = infos?.find((candidate) => candidate.family === 'IPv4');
+      const address = info === undefined ? null : parseIpv4(info.address);
+      const prefix = info === undefined ? null : prefixLength(info.netmask);
+      if (info === undefined || address === null || prefix === null) return [];
+      const network = (address & maskOf(prefix)) >>> 0;
+      return [
+        { adapterAlias: name, address: info.address, subnet: `${formatIpv4(network)}/${prefix}` },
+      ];
+    });
   if (found.length !== 1) {
     throw new UsbipdError(
       `could not find exactly one WSL network adapter ('vEthernet (WSL...)') with an IPv4 address (found ${found.length}). ` +
@@ -533,17 +541,24 @@ export function findWslNetwork(interfaces: NodeJS.Dict<NetworkInterfaceInfo[]>):
   return found[0];
 }
 
+/**
+ * `stale` is a rule that was narrowed for a WSL network that is not the current one (an
+ * address that changed, or the earlier form tied to an adapter), as against `too wide`.
+ */
 export type UsbipExposure =
-  { state: 'narrow' } | { state: 'too wide' | 'no rule' | 'unknown'; detail: string };
+  { state: 'narrow' } | { state: 'too wide' | 'stale' | 'no rule' | 'unknown'; detail: string };
 
 /**
- * Limits the installer's rule to the WSL network: its interface and the host's address
- * on it. A rule the user renamed is not found, so the readback has to confirm it.
+ * Limits the installer's rule by address, not by adapter: any interface, the host's address
+ * on the WSL network as the local address, and the WSL subnet as the remote address. Windows
+ * stores an adapter as an interface GUID that a reboot can replace while the name and address
+ * stay, so a rule tied to one stops admitting anything. Clears an earlier interface limit.
+ * A rule the user renamed is not found, so the readback has to confirm it.
  */
 export async function narrowUsbipFirewall(exec: PowerShellExec, wsl: WslNetwork): Promise<void> {
   const result = await exec.run(
     `try { Set-NetFirewallRule -DisplayName ${quoteForPowerShell(USBIPD_RULE_DISPLAY_NAME)} ` +
-      `-InterfaceAlias ${quoteForPowerShell(wsl.adapterAlias)} -LocalAddress ${quoteForPowerShell(wsl.address)} ` +
+      `-InterfaceAlias 'Any' -LocalAddress ${quoteForPowerShell(wsl.address)} -RemoteAddress ${quoteForPowerShell(wsl.subnet)} ` +
       `-ErrorAction Stop } catch { Write-Output "ERROR: $($_.Exception.Message)"; exit 1 }`,
   );
   if (result.exitCode !== 0) {
@@ -564,6 +579,7 @@ interface RuleRow {
   localPort: string;
   interfaceAlias: string;
   localAddress: string;
+  remoteAddress: string;
   program: string;
   /** The package family the rule is limited to (the rule's PackageFamilyName); empty for an ordinary program or service. */
   package: string;
@@ -591,6 +607,7 @@ export async function checkUsbipExposure(
       `localPort = (@($port.LocalPort) -join ','); ` +
       `interfaceAlias = (@(($rule | Get-NetFirewallInterfaceFilter).InterfaceAlias) -join '|'); ` +
       `localAddress = (@(($rule | Get-NetFirewallAddressFilter).LocalAddress) -join ','); ` +
+      `remoteAddress = (@(($rule | Get-NetFirewallAddressFilter).RemoteAddress) -join ','); ` +
       `program = "$(($rule | Get-NetFirewallApplicationFilter).Program)"; ` +
       `package = "$($rule.PackageFamilyName)"; ` +
       `service = "$(($rule | Get-NetFirewallServiceFilter).Service)" } }); ` +
@@ -611,10 +628,26 @@ export async function checkUsbipExposure(
       detail: `no enabled inbound firewall rule admits TCP ${USBIP_PORT} to usbipd`,
     };
   }
-  const wide = admitting.filter((rule) => !isLimitedToWsl(rule, wsl));
-  if (wide.length > 0) {
-    const names = wide.map((rule) => `'${printable(rule.displayName, 60)}'`).join(', ');
-    return { state: 'too wide', detail: `${names} admit TCP ${USBIP_PORT} beyond the WSL network` };
+  const scoped = admitting.map((rule) => ({ rule, scope: scopeOf(rule, wsl) }));
+  const named = (scope: Scope): string =>
+    scoped
+      .filter((entry) => entry.scope === scope)
+      .map((entry) => `'${printable(entry.rule.displayName, 60)}'`)
+      .join(', ');
+  // A rule that is too wide takes precedence: it is the one that exposes USB/IP now.
+  if (scoped.some((entry) => entry.scope === 'wide')) {
+    return {
+      state: 'too wide',
+      detail: `${named('wide')} admit TCP ${USBIP_PORT} beyond the WSL network`,
+    };
+  }
+  if (scoped.some((entry) => entry.scope === 'stale')) {
+    return {
+      state: 'stale',
+      detail:
+        `${named('stale')} no longer match the current WSL network ` +
+        `(${wsl.address} on ${wsl.subnet})`,
+    };
   }
   return { state: 'narrow' };
 }
@@ -646,14 +679,93 @@ function coversPort(localPort: string): boolean {
   });
 }
 
-function isLimitedToWsl(rule: RuleRow, wsl: WslNetwork): boolean {
-  const aliases = rule.interfaceAlias.split('|').map((alias) => alias.toLowerCase());
-  const addresses = rule.localAddress.split(',').map((address) => address.trim().toLowerCase());
-  return (
-    aliases.length === 1 &&
-    aliases[0] === wsl.adapterAlias.toLowerCase() &&
-    addresses.every((address) => address === wsl.address.toLowerCase())
-  );
+type Scope = 'ok' | 'stale' | 'wide';
+
+/** An inclusive range of IPv4 addresses, as numbers. */
+interface Ipv4Range {
+  first: number;
+  last: number;
+}
+
+function parseIpv4(text: string): number | null {
+  const parts = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(text.trim());
+  if (!parts) return null;
+  const octets = parts.slice(1).map(Number);
+  if (octets.some((octet) => octet > 255)) return null;
+  return octets.reduce((total, octet) => total * 256 + octet, 0);
+}
+
+const formatIpv4 = (value: number): string =>
+  [24, 16, 8, 0].map((shift) => Math.floor(value / 2 ** shift) % 256).join('.');
+
+const maskOf = (prefix: number): number => (prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0);
+
+/** The prefix length of a dotted mask made of leading ones; null for anything else. */
+function prefixLength(mask: string): number | null {
+  const value = parseIpv4(mask);
+  if (value === null) return null;
+  for (let prefix = 0; prefix <= 32; prefix++) if (maskOf(prefix) === value) return prefix;
+  return null;
+}
+
+/**
+ * What an address filter value means: `10.0.0.0/20`, `10.0.0.0/255.255.240.0` (how Windows
+ * reads a subnet back), `10.0.0.1-10.0.0.9`, or one address. Keywords such as `Any` and
+ * `LocalSubnet`, and anything else, are null: they are not a range this code can bound.
+ */
+function parseRange(text: string): Ipv4Range | null {
+  const token = text.trim();
+  const slash = token.split('/');
+  if (slash.length === 2) {
+    const base = parseIpv4(slash[0]);
+    const prefix = /^\d{1,2}$/.test(slash[1]) ? Number(slash[1]) : prefixLength(slash[1]);
+    if (base === null || prefix === null || prefix > 32) return null;
+    const first = (base & maskOf(prefix)) >>> 0;
+    return { first, last: first + 2 ** (32 - prefix) - 1 };
+  }
+  const dash = token.split('-');
+  if (dash.length === 2) {
+    const first = parseIpv4(dash[0]);
+    const last = parseIpv4(dash[1]);
+    return first === null || last === null || first > last ? null : { first, last };
+  }
+  const single = parseIpv4(token);
+  return single === null ? null : { first: single, last: single };
+}
+
+/**
+ * Whether a rule admits only the current WSL network. It has to have no interface limit and
+ * name the WSL host address and subnet. A rule that is bounded but for another network, or
+ * the earlier form tied to the WSL adapter, is `stale`; anything that could admit more than
+ * the WSL subnet, or that cannot be read, is `wide`.
+ */
+function scopeOf(rule: RuleRow, wsl: WslNetwork): Scope {
+  const subnet = parseRange(wsl.subnet)!;
+  const aliases = rule.interfaceAlias.split('|').map((alias) => alias.trim().toLowerCase());
+  const limitedToAdapter = aliases.length === 1 && aliases[0] === wsl.adapterAlias.toLowerCase();
+  if (!aliases.every((alias) => alias === 'any' || alias === '') && !limitedToAdapter) {
+    return 'wide';
+  }
+  const locals = rule.localAddress.split(',').map((token) => parseRange(token));
+  const remotes = rule.remoteAddress.split(',').map((token) => parseRange(token));
+  if (locals.length !== 1 || locals[0] === null || locals[0].first !== locals[0].last)
+    return 'wide';
+  // The earlier form: it admits nothing once the adapter's GUID changes, so it is repaired, not trusted.
+  if (limitedToAdapter) return formatIpv4(locals[0].first) === wsl.address ? 'stale' : 'wide';
+  let stale = false;
+  let inSubnet = false;
+  for (const remote of remotes) {
+    if (remote === null) return 'wide';
+    const inside = subnet.first <= remote.first && remote.last <= subnet.last;
+    const apart = remote.last < subnet.first || remote.first > subnet.last;
+    if (!inside && !apart) return 'wide';
+    if (apart) stale = true;
+    else inSubnet = true;
+  }
+  // Part of the rule is for the current network and part for another, so it admits more than WSL.
+  if (stale && inSubnet) return 'wide';
+  if (formatIpv4(locals[0].first) !== wsl.address) stale = true;
+  return stale ? 'stale' : 'ok';
 }
 
 function parseRuleRows(stdout: string): RuleRow[] | null {
@@ -676,6 +788,7 @@ function parseRuleRows(stdout: string): RuleRow[] | null {
     'localPort',
     'interfaceAlias',
     'localAddress',
+    'remoteAddress',
     'program',
     'service',
   ];

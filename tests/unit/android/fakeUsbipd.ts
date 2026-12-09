@@ -161,7 +161,19 @@ export const capturedRule = (
   ) as { rule: Record<string, string> }
 ).rule;
 
-export const WSL = { adapterAlias: 'vEthernet (WSL (Hyper-V firewall))', address: '172.26.144.1' };
+export const WSL = {
+  adapterAlias: 'vEthernet (WSL (Hyper-V firewall))',
+  address: '172.26.144.1',
+  subnet: '172.26.144.0/20',
+};
+
+/** The remote address as Windows reports a subnet it was given as a prefix length (CAPTURED on this host in ticket 24). */
+export const asWindowsMask = (cidr: string): string => {
+  const [network, length] = cidr.split('/');
+  const bits = Number(length);
+  const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
+  return `${network}/${[24, 16, 8, 0].map((shift) => (mask >>> shift) & 255).join('.')}`;
+};
 
 /** The row shape checkUsbipExposure reads, from the CAPTURED installer rule (service is not in that capture; the installer sets none). */
 export const installerRow = {
@@ -174,8 +186,17 @@ export const installerRow = {
   localPort: capturedRule.LocalPort,
   interfaceAlias: capturedRule.InterfaceAlias,
   localAddress: capturedRule.LocalAddress,
+  remoteAddress: capturedRule.RemoteAddress,
   program: capturedRule.Program,
   service: 'Any',
+};
+
+/** The usbipd rule as android-setup leaves it: any interface, the host's WSL address, the WSL subnet. */
+export const narrowRow = {
+  ...installerRow,
+  interfaceAlias: 'Any',
+  localAddress: WSL.address,
+  remoteAddress: asWindowsMask(WSL.subnet),
 };
 
 /** A Windows Firewall whose rules are plain rows. */
@@ -190,9 +211,16 @@ export function fakeFirewall(rows: Record<string, string>[]) {
           return { exitCode: 1, stdout: 'ERROR: No MSFT_NetFirewallRule objects found' };
         const alias = /-InterfaceAlias '([^']+)'/.exec(command)![1];
         const address = /-LocalAddress '([^']+)'/.exec(command)![1];
+        const remote = /-RemoteAddress '([^']+)'/.exec(command)![1];
+        // Windows hands back a subnet given as a prefix length in its dotted-mask form.
         fw.rows = fw.rows.map((row) =>
           row.displayName === 'usbipd'
-            ? { ...row, interfaceAlias: alias, localAddress: address }
+            ? {
+                ...row,
+                interfaceAlias: alias,
+                localAddress: address,
+                remoteAddress: remote.includes('/') ? asWindowsMask(remote) : remote,
+              }
             : row,
         );
         return { exitCode: 0, stdout: '' };
