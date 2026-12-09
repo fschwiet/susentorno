@@ -1,0 +1,9 @@
+{
+  "_provenance": "CAPTURED from a real usbipd-win 5.3.0 on a physical Windows host, by the ticket 28 agent: the output of `usbipd policy list` with no policy rules, run from a non-elevated shell. Exit 0. Output is stdout, one line per entry, the last being the header's trailing blank line. The row layout for existing rules is NOT captured: tests write it from the same header.",
+  "exit": 0,
+  "lines": [
+    "Policy rules:",
+    "GUID                                  EFFECT  OPERATION  BUSID  VID:PID  ",
+    ""
+  ]
+}

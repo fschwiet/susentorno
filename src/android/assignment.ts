@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { isIPv4 } from 'node:net';
 import { dirname, join } from 'node:path';
 import type { EnvPaths } from '../envPaths';
@@ -121,6 +121,64 @@ export function clearAndroidAssignment(
   if (!existsSync(dir)) return false;
   rmSync(dir, { recursive: true });
   return true;
+}
+
+/*
+ * The AutoBind policy susentorno made for an assignment's USB port. Only the policy's GUID is
+ * kept, in a file of its own beside the assignment, so that removing it never touches one the
+ * operator added, and so that the record is not replaced with the assignment's keys.
+ */
+const POLICY_RECORD = 'usb-policy.json';
+const POLICY_GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function readPolicyFile(file: string): string | undefined {
+  try {
+    const guid = (JSON.parse(readFileSync(file, 'utf8')) as { guid?: unknown } | null)?.guid;
+    return typeof guid === 'string' && POLICY_GUID.test(guid) ? guid.toLowerCase() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The GUID of the policy this assignment's setup created, if it still has a record of one. */
+export function readPolicyRecord(
+  paths: EnvPaths,
+  isolationName: string | undefined,
+): string | undefined {
+  return readPolicyFile(join(assignmentDir(paths, isolationName), POLICY_RECORD));
+}
+
+export function savePolicyRecord(
+  paths: EnvPaths,
+  isolationName: string | undefined,
+  guid: string,
+): void {
+  const dir = assignmentDir(paths, isolationName);
+  mkdirSync(dir, { recursive: true });
+  writeFileAtomic(join(dir, POLICY_RECORD), `${JSON.stringify({ guid })}\n`);
+}
+
+export function clearPolicyRecord(paths: EnvPaths, isolationName: string | undefined): void {
+  rmSync(join(assignmentDir(paths, isolationName), POLICY_RECORD), { force: true });
+}
+
+/** Whether the saved assignment of any other host network in this environment records this policy. */
+export function policyRecordedElsewhere(
+  paths: EnvPaths,
+  isolationName: string | undefined,
+  guid: string,
+): boolean {
+  const own = assignmentDir(paths, isolationName);
+  let entries: string[];
+  try {
+    entries = readdirSync(paths.androidDir);
+  } catch {
+    return false;
+  }
+  return entries.some((entry) => {
+    const dir = join(paths.androidDir, entry);
+    return dir !== own && readPolicyFile(join(dir, POLICY_RECORD)) === guid.toLowerCase();
+  });
 }
 
 export function describeAssignedDevice(device: AssignedDevice): string {

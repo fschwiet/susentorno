@@ -6,13 +6,13 @@
 
 **Category:** bug
 
-**Status:** ready-for-agent
+**Status:** ready-for-review
 
 Found in [ticket 22](22-check-the-usb-assumptions-on-the-physical-host.md). With USB tethering on, the phone returned under another USB product that was not bound, and Windows got a network adapter from it with a default route. A guest can run shell commands on the phone. Whether it can turn tethering on that way is not tested. One phone also had a default USB configuration that enabled tethering on unlock.
 
 - [x] Whether a guest's ADB shell can turn tethering on is tested, with the phone offline.
 - [x] If it can, the risk is decided on and recorded (reduced, and the rest accepted, see below).
-- [ ] `setup-android.md` says to keep USB tethering off and to set "Default USB configuration" to "Charging phone only".
+- [x] `setup-android.md` says to keep USB tethering off and to set "Default USB configuration" to "Charging phone only".
 
 ## Comments
 
@@ -83,12 +83,12 @@ With the AutoBind policy in place and the phone not bound, `usbipd attach` must 
 **Acceptance criteria:**
 
 - [x] The check without elevation is recorded here and passed.
-- [ ] Hosting attaches a phone that returns under an unbound product when the policy allows it, and reaches `ready` with no command from the operator.
-- [ ] A device with a different, missing or duplicated serial is still refused, with the policy in place.
-- [ ] The policy is added once, replaced after a port change, and removed by `--clear`. Policies susentorno did not create are left alone.
-- [ ] Without a usable policy, both commands mention tethering and unplugging before `android-setup`, and keep `--isolation-name` in the suggested command when one is used.
-- [ ] ADR 0034, the operator guide and its recovery table contain the points above, and quoted messages match what the commands print.
-- [ ] Tests are placed according to the test tier guide, and the affected tiers pass.
+- [x] Hosting attaches a phone that returns under an unbound product when the policy allows it, and reaches `ready` with no command from the operator.
+- [x] A device with a different, missing or duplicated serial is still refused, with the policy in place.
+- [x] The policy is added once, replaced after a port change, and removed by `--clear`. Policies susentorno did not create are left alone.
+- [x] Without a usable policy, both commands mention tethering and unplugging before `android-setup`, and keep `--isolation-name` in the suggested command when one is used.
+- [x] ADR 0034, the operator guide and its recovery table contain the points above, and quoted messages match what the commands print.
+- [x] Tests are placed according to the test tier guide, and the affected tiers pass.
 
 **Out of scope:**
 

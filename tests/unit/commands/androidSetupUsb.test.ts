@@ -15,6 +15,7 @@ import {
   fakeFirewall,
   fakeUsbipd,
   GUID_A,
+  GUID_B,
   installerRow,
   PIXEL,
   WSL,
@@ -91,6 +92,22 @@ function fakeHost(devices: FakeDevice[] = [PIXEL]) {
           interfaces: {
             'vEthernet (susentorno-test-internal)': [
               { address: HOST_IP, netmask: '255.255.255.0', family: 'IPv4', internal: false },
+            ],
+            'vEthernet (susentorno-one-internal)': [
+              {
+                address: '192.168.68.1',
+                netmask: '255.255.255.0',
+                family: 'IPv4',
+                internal: false,
+              },
+            ],
+            'vEthernet (susentorno-two-internal)': [
+              {
+                address: '192.168.69.1',
+                netmask: '255.255.255.0',
+                family: 'IPv4',
+                internal: false,
+              },
             ],
             ...(host.hasWsl
               ? {
@@ -530,5 +547,143 @@ describe('android-setup elevation for USB', () => {
     host.elevated = false;
     expect(await host.run({ serial: SERIAL })).toBe(1);
     expect(host.usbipd.calls).toEqual([]);
+  });
+});
+
+describe("android-setup keeps an AutoBind policy for the phone's USB port", () => {
+  const policies = (host: ReturnType<typeof fakeHost>) =>
+    host.usbipd.policies.map((p) => `${p.effect} ${p.busId}`);
+
+  it('adds one when it assigns the phone, and says so', async () => {
+    const host = fakeHost();
+    expect(await host.run({ serial: SERIAL })).toBe(0);
+    expect(policies(host)).toEqual(['Allow 2-3']);
+    expect(host.out.join('\n')).toMatch(/AutoBind policy.*bus 2-3/s);
+  });
+
+  it('adds no duplicate when it is rerun, for the same phone or a repaired bind', async () => {
+    const host = fakeHost();
+    await host.run({ serial: SERIAL });
+    await host.run({ serial: SERIAL });
+    host.usbipd.devices = host.usbipd.devices.map((d) => ({ ...d, PersistedGuid: null }));
+    await host.run({ serial: SERIAL });
+    expect(policies(host)).toEqual(['Allow 2-3']);
+    expect(host.usbipd.calls.filter((call) => call[1] === 'add')).toHaveLength(1);
+  });
+
+  it('replaces it when the phone is rerun on another USB port', async () => {
+    const host = fakeHost();
+    await host.run({ serial: SERIAL });
+    host.usbipd.devices = host.usbipd.devices.map((d) => ({ ...d, BusId: '1-7' }));
+    expect(await host.run({ serial: SERIAL })).toBe(0);
+    expect(policies(host)).toEqual(['Allow 1-7']);
+  });
+
+  it('replaces it when a different phone is assigned', async () => {
+    const host = fakeHost([PIXEL, OTHER]);
+    await host.run({ serial: SERIAL });
+    expect(await host.run({ serial: 'R58M1234567' })).toBe(0);
+    expect(policies(host)).toEqual(['Allow 2-4']);
+  });
+
+  it('removes it with --clear, also with the phone unplugged', async () => {
+    const host = fakeHost();
+    await host.run({ serial: SERIAL });
+    host.usbipd.devices = host.usbipd.devices.map((d) => ({ ...d, BusId: null }));
+    expect(await host.run({ clear: true })).toBe(0);
+    expect(policies(host)).toEqual([]);
+    expect(host.out.join('\n')).toMatch(/removed the AutoBind policy/);
+  });
+
+  it('removes it when an emulator is assigned in place of the phone', async () => {
+    const host = fakeHost();
+    await host.run({ serial: SERIAL });
+    await host.run({ emulatorEndpoint: { kind: 'emulator', host: '127.0.0.1', port: 5555 } });
+    expect(policies(host)).toEqual([]);
+  });
+
+  it('removes it with --clear even when the saved assignment is damaged', async () => {
+    const host = fakeHost();
+    await host.run({ serial: SERIAL });
+    const { writeFileSync } = await import('node:fs');
+    const { androidAssignmentFile } = await import('../../../src/android/assignment');
+    writeFileSync(androidAssignmentFile(envPaths(cwd), 'test'), '{not json');
+    expect(await host.run({ clear: true })).toBe(0);
+    expect(policies(host)).toEqual([]);
+  });
+
+  it('leaves a policy the operator added alone: not duplicated, not removed, not replaced', async () => {
+    const host = fakeHost();
+    host.usbipd.policies = [{ guid: GUID_A, effect: 'Allow', busId: '2-3' }];
+    await host.run({ serial: SERIAL });
+    expect(host.usbipd.calls.some((call) => call[1] === 'add')).toBe(false);
+    host.usbipd.devices = host.usbipd.devices.map((d) => ({ ...d, BusId: '1-7' }));
+    await host.run({ serial: SERIAL });
+    expect(policies(host)).toEqual(['Allow 2-3', 'Allow 1-7']);
+    await host.run({ clear: true });
+    expect(policies(host)).toEqual(['Allow 2-3']);
+  });
+
+  it('leaves one the operator added for another port alone when it removes its own', async () => {
+    const host = fakeHost();
+    host.usbipd.policies = [{ guid: GUID_B, effect: 'Allow', busId: '9-9' }];
+    await host.run({ serial: SERIAL });
+    await host.run({ clear: true });
+    expect(policies(host)).toEqual(['Allow 9-9']);
+  });
+
+  it('keeps one that another saved assignment on this host still relies on', async () => {
+    const host = fakeHost();
+    await host.run({ serial: SERIAL, isolationName: 'one' });
+    await host.run({ serial: SERIAL, isolationName: 'two' });
+    expect(policies(host)).toEqual(['Allow 2-3']);
+    expect(await host.run({ clear: true, isolationName: 'one' })).toBe(0);
+    expect(policies(host)).toEqual(['Allow 2-3']);
+    expect(host.out.join('\n')).toMatch(/kept the AutoBind policy.*another/s);
+    await host.run({ clear: true, isolationName: 'two' });
+    expect(policies(host)).toEqual([]);
+  });
+
+  it('says how to remove a policy it cannot remove, and still clears the assignment', async () => {
+    const host = fakeHost();
+    await host.run({ serial: SERIAL });
+    const guid = host.usbipd.policies[0].guid;
+    host.usbipd.policyRemoveExit = 1;
+    expect(await host.run({ clear: true })).toBe(1);
+    expect(host.assignment()).toBeNull();
+    expect(host.err.join('\n')).toContain(`usbipd policy remove --guid ${guid}`);
+  });
+
+  it('adds nothing and saves nothing when usbipd refuses the policy, and unbinds the new bind', async () => {
+    const host = fakeHost();
+    host.usbipd.policyAddExit = 3;
+    expect(await host.run({ serial: SERIAL })).toBe(1);
+    expect(host.err.join('\n')).toMatch(/needs an elevated/);
+    expect(host.assignment()).toBeNull();
+    expect(host.bound()).toEqual([]);
+    expect(policies(host)).toEqual([]);
+  });
+
+  it('takes the policy it added back out when a later step refuses, and says so', async () => {
+    const host = fakeHost();
+    host.firewall.rows.push({
+      ...installerRow,
+      name: 'x',
+      displayName: 'Open USBIP',
+      interfaceAlias: 'Any',
+      localAddress: 'Any',
+      remoteAddress: 'Any',
+    });
+    expect(await host.run({ serial: SERIAL })).toBe(1);
+    expect(policies(host)).toEqual([]);
+    expect(host.err.join('\n')).toMatch(/policy.*removed again/s);
+  });
+
+  it('does not take out a policy that was there before when a later step refuses', async () => {
+    const host = fakeHost();
+    host.usbipd.policies = [{ guid: GUID_A, effect: 'Allow', busId: '2-3' }];
+    host.firewall.setFails = true;
+    expect(await host.run({ serial: SERIAL })).toBe(1);
+    expect(policies(host)).toEqual(['Allow 2-3']);
   });
 });

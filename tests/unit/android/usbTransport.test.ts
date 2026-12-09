@@ -381,6 +381,53 @@ describe('attaching and verifying the assigned phone', () => {
     });
   });
 
+  describe('under a product that is not bound, with an AutoBind policy for its port', () => {
+    const covered = (windows: FakeDevice[]) => {
+      const harness = setup(windows);
+      harness.world.usb.policies = [{ guid: GUID_A, effect: 'Allow', busId: '2-3' }];
+      return harness;
+    };
+
+    it('attaches the phone and reaches the node, with no command from the operator', async () => {
+      const { world, transport } = covered([PIXEL]);
+      const device = await transport.acquire();
+      expect(world.events).toEqual(['attach 2-3', 'list', `grant ${NODE}`, 'list']);
+      expect(device.grant?.node).toBe(NODE);
+    });
+
+    it('still refuses a device with another serial on that port, and attaches nothing', async () => {
+      const { world, transport } = covered([
+        { ...PIXEL, InstanceId: 'USB\\VID_18D1&PID_4EE7\\SOMEONEELSE' },
+      ]);
+      expect(await failure(transport.acquire())).toBeInstanceOf(DeviceUnavailableError);
+      expect(world.events).toEqual([]);
+    });
+
+    it('still refuses a device with no usable serial on that port, and attaches nothing', async () => {
+      const { world, transport } = covered([
+        { ...PIXEL, InstanceId: 'USB\\VID_18D1&PID_4EE7\\5&109d12e&0&1' },
+      ]);
+      expect(await failure(transport.acquire())).toBeInstanceOf(DeviceUnavailableError);
+      expect(world.events).toEqual([]);
+    });
+
+    it('still refuses two devices with the assigned serial, and attaches nothing', async () => {
+      const twin = { ...PIXEL, InstanceId: 'USB\\VID_04E8&PID_6864\\0a1b2c3d4e5f', BusId: '2-4' };
+      const { world, transport } = covered([PIXEL, twin]);
+      expect(await failure(transport.acquire())).toBeInstanceOf(DeviceUnverifiedError);
+      expect(world.events).toEqual([]);
+    });
+
+    it('still detaches the phone when the Linux side shows another serial, so a swapped-in device gets nothing', async () => {
+      const { world, transport } = covered([PIXEL]);
+      world.onAttach = [{ serial: 'SOMEONEELSE', node: NODE, hasAdbInterface: true }];
+      const error = await failure(transport.acquire());
+      expect(error).toBeInstanceOf(DeviceUnverifiedError);
+      expect(world.grants).toEqual([]);
+      expect(world.events).toContain('detach 2-3');
+    });
+  });
+
   describe('is absent, which is not a fault', () => {
     it('reports an unplugged phone as unavailable and starts nothing', async () => {
       const { world, transport } = setup([]);
@@ -395,13 +442,21 @@ describe('attaching and verifying the assigned phone', () => {
       expect(await failure(transport.acquire())).toBeInstanceOf(DeviceUnavailableError);
     });
 
-    it('a phone that is not bound sends the operator to android-setup, as the action', async () => {
+    it('a phone that is neither bound nor covered by a policy may be tethering, so unplugging comes before android-setup', async () => {
       const { world, transport } = setup([PIXEL]);
       const error = (await failure(transport.acquire())) as DeviceUnavailableError;
       expect(error).toBeInstanceOf(DeviceUnavailableError);
-      expect(error.action).toContain("'susentorno android-setup --isolation-name test'");
-      expect(world.events).toEqual([]);
-      expect(world.record).toEqual([]);
+      expect(error).not.toBeInstanceOf(DeviceUnverifiedError);
+      expect(error).not.toBeInstanceOf(DeviceAttachError);
+      expect(error.message).toMatch(/USB tethering may be on/);
+      const action = error.action!;
+      expect(action).toMatch(/Unplug the phone, or turn USB tethering off/);
+      expect(action.indexOf('Unplug')).toBeLessThan(action.indexOf('android-setup'));
+      expect(action).toContain("'susentorno android-setup --isolation-name test'");
+      // The refused attach is the only thing tried, and nothing is left attached or granted.
+      expect(world.events).toEqual(['attach 2-3']);
+      expect(world.grants).toEqual([]);
+      expect(world.record).toEqual(['save ' + SERIAL, 'clear']);
     });
 
     it('says a phone that is missing or twice present will be picked up, without telling the operator to rerun', async () => {
@@ -645,8 +700,9 @@ describe('the record of what this transport attached', () => {
     expect(world.record).toEqual([`save ${SERIAL}`]);
   });
 
-  it('is not written for a phone that is absent, unbound or twice present', async () => {
-    for (const phones of [[], [PIXEL]]) {
+  it('is not written for a phone that is absent or twice present', async () => {
+    const twin = { ...BOUND, InstanceId: 'USB\\VID_04E8&PID_6860\\0a1b2c3d4e5f', BusId: '2-4' };
+    for (const phones of [[], [BOUND, twin]]) {
       const { world, transport } = setup(phones);
       await failure(transport.acquire());
       expect(world.record).toEqual([]);

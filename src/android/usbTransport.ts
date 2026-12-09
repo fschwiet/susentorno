@@ -74,20 +74,13 @@ export function createUsbTransport({
   const flag = isolationName === undefined ? '' : ` --isolation-name ${isolationName}`;
   const sleep = (ms: number) => new Promise<void>((resolve) => void clock.after(ms, resolve));
 
-  /** Finds the one Windows device with the serial. Absent and ambiguous are told apart. */
+  /**
+   * Finds the one Windows device with the serial, bound or not: an AutoBind policy for its
+   * port lets the attach bind whatever USB product it has now. Absent and ambiguous are told apart.
+   */
   async function locate(): Promise<{ busId: string; attached: boolean }> {
     try {
       const device = await usb.locate(serial);
-      if (device.persistedGuid === null) {
-        throw new DeviceUnavailableError(
-          'the phone is connected but not shared over USB/IP. Enabling USB debugging or changing the ' +
-            'USB mode can do that',
-          {
-            // Reconnecting does not fix this, and only android-setup can bind it.
-            action: `Run 'susentorno android-setup${flag}' to share it again. Access then returns by itself`,
-          },
-        );
-      }
       return { busId: device.busId!, attached: device.attached };
     } catch (error) {
       // The operator is hosting, so the reason is the observation without a command to rerun.
@@ -206,6 +199,21 @@ export function createUsbTransport({
             );
           }
           if (error instanceof UsbipdAttachError) {
+            if (error.notShared) {
+              // Tethering is the likeliest cause: the phone came back as another USB product that
+              // no bind or policy covers. Reconnecting fixes that, and only android-setup is the fallback.
+              throw new DeviceUnavailableError(
+                'the phone is connected but not shared over USB/IP, and no usbipd policy covers its USB port. ' +
+                  'USB tethering may be on, which makes the phone appear as another USB device',
+                {
+                  cause: error,
+                  action:
+                    'Unplug the phone, or turn USB tethering off on it. If it stays like this, ' +
+                    'or the phone is on another USB port, ' +
+                    `run 'susentorno android-setup${flag}' to share it again. Access then returns by itself`,
+                },
+              );
+            }
             if (error.heldByWindows) {
               throw new DeviceUnavailableError(
                 `the phone is in use by another Windows program: ${error.fact}`,

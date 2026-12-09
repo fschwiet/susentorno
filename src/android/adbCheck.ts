@@ -254,7 +254,9 @@ export async function runAndroidCheck(
           : fail(
               windows.persistedGuid === null
                 ? `Windows shows the phone but it is not attached to WSL, and it is not bound either. ` +
-                    `Run 'susentorno android-setup${flag}' to bind it again; the run then attaches it.`
+                    `USB tethering may be on, which makes the phone appear as another USB device. ` +
+                    `Unplug the phone, or turn USB tethering off on it. If it stays like this, or the phone is ` +
+                    `on another USB port, run 'susentorno android-setup${flag}' to bind it again; the run then attaches it.`
                 : `Windows shows the phone but it is not attached to WSL. The run attaches it. One possible ` +
                     `cause is USB debugging being off: hosting detaches a phone that offers no ADB interface. ` +
                     `Check USB debugging in Developer options, and read the run's ADB lines for what is stopping the attach.`,

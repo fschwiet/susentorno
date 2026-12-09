@@ -15,8 +15,12 @@ import { releaseRecordedPhone, type RecordedPhoneRelease } from './adbContainers
 import {
   AndroidAssignmentError,
   clearAndroidAssignment,
+  clearPolicyRecord,
+  policyRecordedElsewhere,
   readAndroidAssignment,
+  readPolicyRecord,
   saveAndroidAssignment,
+  savePolicyRecord,
   type AssignedDevice,
   type SavedAssignment,
 } from './assignment';
@@ -101,6 +105,12 @@ export interface UsbAssignOutcome {
   previousPhoneUnbound?: string;
   /** Set when that unbind failed; the previous phone is still shared. */
   previousPhoneError?: string;
+  /** The AutoBind policy for the phone's USB port: made by this run, or already there. */
+  policy: { guid: string; created: boolean };
+  /** An earlier policy of this assignment that was removed because the phone is on another port now. */
+  earlierPolicyRemoved?: string;
+  /** Set when removing the earlier policy failed; it still exists. */
+  earlierPolicyError?: string;
 }
 
 export interface AssignDeviceResult extends SavedAssignment {
@@ -108,6 +118,8 @@ export interface AssignDeviceResult extends SavedAssignment {
   usb?: UsbAssignOutcome;
   /** Present when an earlier run-hosting had recorded a different phone as attached. */
   recordedPhone?: RecordedPhoneOutcome;
+  /** Present when an emulator replaced a USB phone, whose policy was removed or could not be. */
+  policy?: PolicyRemoval;
 }
 
 /**
@@ -159,7 +171,9 @@ async function assignDevice(
   await deps.prepareTools();
   const saved = saveAndroidAssignment(deps.paths, isolationName, device);
   await replaceAdbFirewallRule(deps.exec, adbRule);
-  return { ...saved, hostIp: network.address };
+  // The phone this replaced is no longer assigned, so the policy made for its port goes too.
+  const policy = await removeRecordedPolicy(deps, isolationName);
+  return { ...saved, hostIp: network.address, ...(policy.kind === 'none' ? {} : { policy }) };
 }
 
 async function assignUsbPhone(
@@ -180,7 +194,10 @@ async function assignUsbPhone(
 
   const bound = await usb.bind(serial);
   let saved: SavedAssignment;
+  let policy: { guid: string; created: boolean } | undefined;
   try {
+    // So that hosting can attach the phone whatever USB product it comes back as, such as under tethering.
+    policy = await usb.ensureAutoBindPolicy(bound.busId);
     await narrowUsbipFirewall(deps.exec, wsl);
     const exposure = await checkUsbipExposure(deps.exec, wsl);
     if (exposure.state !== 'narrow') {
@@ -191,7 +208,10 @@ async function assignUsbPhone(
     }
     saved = saveAndroidAssignment(deps.paths, isolationName, { kind: 'usb', serial });
   } catch (error) {
-    throw await explainBindOutcome(error, usb, serial, bound.newlyBound);
+    throw await explainSetupFailure(error, usb, serial, {
+      newlyBound: bound.newlyBound,
+      policyGuid: policy?.created ? policy.guid : undefined,
+    });
   }
 
   try {
@@ -212,7 +232,9 @@ async function assignUsbPhone(
     warnings: bound.warnings,
     wsl,
     adbProcesses: await findHostAdbProcesses(deps.exec),
+    policy: policy!,
   };
+  await recordPolicy(deps, isolationName, policy, outcome);
   if (previous !== undefined && !sameSerial(previous, serial)) {
     try {
       await usb.unbind(previous);
@@ -238,26 +260,105 @@ function previousUsbSerial(
   }
 }
 
-/** Undoes this run's bind, and says in the error what state the phone was left in. */
-async function explainBindOutcome(
+/**
+ * Records the policy as susentorno's when this run made it, or when a saved assignment on this
+ * host already relies on it, so that clearing removes it only when no one else does. A policy
+ * the operator added is never recorded. An earlier policy of this assignment, for a port the
+ * phone is no longer on, is removed.
+ */
+async function recordPolicy(
+  deps: AndroidSetupDeps,
+  isolationName: string | undefined,
+  policy: { guid: string; created: boolean },
+  outcome: UsbAssignOutcome,
+): Promise<void> {
+  const earlier = readPolicyRecord(deps.paths, isolationName);
+  if (earlier !== undefined && earlier !== policy.guid.toLowerCase()) {
+    const removal = await removeRecordedPolicy(deps, isolationName);
+    if (removal.kind === 'removed') outcome.earlierPolicyRemoved = removal.guid;
+    if (removal.kind === 'failed') outcome.earlierPolicyError = removal.error;
+  }
+  if (policy.created || policyRecordedElsewhere(deps.paths, isolationName, policy.guid)) {
+    savePolicyRecord(deps.paths, isolationName, policy.guid);
+  }
+}
+
+/** What became of the policy an assignment's setup had made, when its phone is no longer assigned. */
+export type PolicyRemoval =
+  | { kind: 'none' }
+  | { kind: 'removed'; guid: string }
+  | { kind: 'kept'; guid: string }
+  | { kind: 'failed'; guid: string; error: string };
+
+/**
+ * Removes the policy recorded for this assignment, unless another saved assignment on this host
+ * records it too. A policy that is already gone counts as removed. The record goes with it,
+ * except when removal fails, so a rerun of `--clear` can try again.
+ */
+async function removeRecordedPolicy(
+  deps: AndroidSetupDeps,
+  isolationName: string | undefined,
+): Promise<PolicyRemoval> {
+  const guid = readPolicyRecord(deps.paths, isolationName);
+  if (guid === undefined) return { kind: 'none' };
+  if (policyRecordedElsewhere(deps.paths, isolationName, guid)) {
+    clearPolicyRecord(deps.paths, isolationName);
+    return { kind: 'kept', guid };
+  }
+  try {
+    const listed = (await deps.usb.listPolicies()).some((rule) => rule.guid.toLowerCase() === guid);
+    if (listed) await deps.usb.removePolicy(guid);
+  } catch (error) {
+    if (!(error instanceof UsbipdMissingError)) {
+      if (error instanceof AndroidAssignmentError) {
+        return { kind: 'failed', guid, error: error.message };
+      }
+      throw error;
+    }
+  }
+  clearPolicyRecord(deps.paths, isolationName);
+  return { kind: 'removed', guid };
+}
+
+/**
+ * Undoes what this run added before the failing step: its bind, and its policy, each only if
+ * this run made it. Says in the error what state the phone was left in.
+ */
+async function explainSetupFailure(
   error: unknown,
   usb: Usbipd,
   serial: string,
-  newlyBound: boolean,
+  made: { newlyBound: boolean; policyGuid: string | undefined },
 ): Promise<unknown> {
   if (!(error instanceof Error)) return error;
-  if (!newlyBound) return error;
-  try {
-    await usb.unbind(serial);
-    return new AndroidAssignmentError(
-      `${error.message} The USB/IP bind of ${serial} made by this run was unbound again and nothing was saved.`,
-    );
-  } catch {
-    return new AndroidAssignmentError(
-      `${error.message} Nothing was saved, but USB phone ${serial} is STILL BOUND. ` +
-        "Remove it with 'usbipd unbind --guid <guid>' (see 'usbipd list') in an elevated terminal.",
-    );
+  if (!made.newlyBound && made.policyGuid === undefined) return error;
+  const undone: string[] = [];
+  const stuck: string[] = [];
+  if (made.policyGuid !== undefined) {
+    try {
+      await usb.removePolicy(made.policyGuid);
+      undone.push('The usbipd AutoBind policy made by this run was removed again.');
+    } catch {
+      stuck.push(
+        `the usbipd AutoBind policy ${made.policyGuid} STILL EXISTS. ` +
+          `Remove it with 'usbipd policy remove --guid ${made.policyGuid}' in an elevated terminal`,
+      );
+    }
   }
+  if (made.newlyBound) {
+    try {
+      await usb.unbind(serial);
+      undone.push(`The USB/IP bind of ${serial} made by this run was unbound again.`);
+    } catch {
+      stuck.push(
+        `USB phone ${serial} is STILL BOUND. ` +
+          "Remove it with 'usbipd unbind --guid <guid>' (see 'usbipd list') in an elevated terminal",
+      );
+    }
+  }
+  const tail =
+    stuck.length === 0 ? 'Nothing was saved.' : `Nothing was saved, but ${stuck.join(', and ')}.`;
+  return new AndroidAssignmentError([error.message, ...undone, tail].join(' '));
 }
 
 export interface ClearAndroidSetupResult {
@@ -269,6 +370,8 @@ export interface ClearAndroidSetupResult {
   usb?: ClearUsbOutcome;
   /** Present when an earlier run-hosting had recorded a phone as attached. */
   recordedPhone?: RecordedPhoneOutcome;
+  /** What became of the AutoBind policy that setup had made for the phone's USB port. */
+  policy: PolicyRemoval;
 }
 
 export type ClearUsbOutcome =
@@ -285,6 +388,8 @@ export async function clearAndroidSetup(
   // Before the unbind, which an attached phone would not survive, and whatever the assignment says.
   const recordedPhone = await releaseRecordedPhoneFor(deps, isolationName);
   const usb = await unbindAssignedPhone(deps, isolationName);
+  // Before the assignment goes, which takes the record of the policy with it.
+  const policy = await removeRecordedPolicy(deps, isolationName);
   let ruleError: string | undefined;
   try {
     await removeAdbFirewallRule(deps.exec, resolveHostNetworkNames(isolationName).adbRuleName);
@@ -294,7 +399,7 @@ export async function clearAndroidSetup(
   }
   const assignmentRemoved = clearAndroidAssignment(deps.paths, isolationName);
   const endpoint = await queryAdbEndpoint(deps.exec, network.found ? network.address : undefined);
-  return { assignmentRemoved, ruleError, endpoint, usb, recordedPhone };
+  return { assignmentRemoved, ruleError, endpoint, usb, recordedPhone, policy };
 }
 
 /**

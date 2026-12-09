@@ -67,6 +67,47 @@ export const OTHER_ATTACH_FAILURE = [
 ];
 
 export const GUID_A = '11111111-2222-3333-4444-555555555555';
+export const GUID_B = '66666666-7777-8888-9999-aaaaaaaaaaaa';
+
+/** A usbipd policy rule. Only Allow and Deny of the AutoBind operation exist in usbipd-win 5.3.0. */
+export interface FakePolicy {
+  guid: string;
+  effect: 'Allow' | 'Deny';
+  busId: string | null;
+  vidPid?: string | null;
+}
+
+/**
+ * CAPTURED: the output of `usbipd policy list` with no rules, from a real usbipd-win 5.3.0
+ * (tests/fixtures/usbipd-win/captured-v5.3.0-policy-list-empty.json).
+ */
+export const EMPTY_POLICY_LIST = (
+  JSON.parse(
+    readFileSync(
+      new URL('../../fixtures/usbipd-win/captured-v5.3.0-policy-list-empty.json', import.meta.url),
+      'utf8',
+    ),
+  ) as { lines: string[] }
+).lines.join('\r\n');
+
+/**
+ * FROM SOURCE for the rows (the header is CAPTURED): one rule per line under the captured
+ * header, columns GUID, EFFECT, OPERATION, BUSID, VID:PID, an unset column left blank.
+ */
+const policyListOutput = (policies: FakePolicy[]): string =>
+  [
+    ...EMPTY_POLICY_LIST.split('\r\n').slice(0, 2),
+    ...policies.map((p) =>
+      `${p.guid}  ${p.effect.padEnd(6)}  AutoBind   ${(p.busId ?? '').padEnd(5)}  ${p.vidPid ?? ''}`.trimEnd(),
+    ),
+    '',
+  ].join('\r\n');
+
+/** FROM SOURCE (CommandHandlersCli.cs): attaching a device that is not bound and not covered by a policy. */
+export const NOT_SHARED_OUTPUT = (busId: string): string[] => [
+  "usbipd: info: Using WSL distribution 'Ubuntu' to attach; the device will be available in all WSL 2 distributions.",
+  `usbipd: error: Device is not shared; run 'usbipd bind --busid=${busId}' as administrator first.`,
+];
 
 /** A usbipd.exe whose state and exit codes are plain data. */
 export interface FakeUsbipd {
@@ -80,6 +121,10 @@ export interface FakeUsbipd {
   /** What a failed attach says, in place of the short default. */
   attachOutput: string | undefined;
   detachExit: number;
+  /** The policy rules usbipd holds; an attach of an unbound device they allow binds it first. */
+  policies: FakePolicy[];
+  policyAddExit: number;
+  policyRemoveExit: number;
   bindStderr: string;
   stateOutput: string | undefined;
   run: UsbipdRun;
@@ -96,6 +141,9 @@ export function fakeUsbipd(initial: FakeDevice[]): FakeUsbipd {
     attachExit: 0,
     attachOutput: undefined,
     detachExit: 0,
+    policies: [],
+    policyAddExit: 0,
+    policyRemoveExit: 0,
     bindStderr: '',
     stateOutput: undefined,
     run: async (args) => {
@@ -123,8 +171,47 @@ export function fakeUsbipd(initial: FakeDevice[]): FakeUsbipd {
           .filter((d) => d.BusId !== null || d.PersistedGuid !== null);
         return { exitCode: 0, stdout: '', stderr: '' };
       }
+      if (verb === 'policy' && option === 'list') {
+        return { exitCode: 0, stdout: policyListOutput(host.policies), stderr: '' };
+      }
+      if (
+        verb === 'policy' &&
+        option === 'add' &&
+        args.join(' ') === `policy add --effect Allow --operation AutoBind --busid ${args[7]}`
+      ) {
+        if (host.policyAddExit !== 0)
+          return {
+            exitCode: host.policyAddExit,
+            stdout: '',
+            stderr: 'usbipd: error: This command requires administrator privileges.',
+          };
+        const guid = `99999999-0000-0000-0000-${String(host.policies.length + 1).padStart(12, '0')}`;
+        host.policies.push({ guid, effect: 'Allow', busId: args[7] });
+        return { exitCode: 0, stdout: `Policy rule created with guid '${guid}'.`, stderr: '' };
+      }
+      if (verb === 'policy' && option === 'remove' && args[2] === '--guid') {
+        if (host.policyRemoveExit !== 0)
+          return { exitCode: host.policyRemoveExit, stdout: '', stderr: 'usbipd: error: nope' };
+        host.policies = host.policies.filter((p) => p.guid !== args[3]);
+        return { exitCode: 0, stdout: '', stderr: '' };
+      }
       // FROM SOURCE (CommandHandlersCli.cs): `attach --wsl --busid <id>` and `detach --busid <id>`.
       if (verb === 'attach' && args.join(' ') === `attach --wsl --busid ${args[3]}`) {
+        const target = host.devices.find((d) => d.BusId === args[3]);
+        if (target && !target.PersistedGuid && host.attachExit === 0) {
+          const allowed = host.policies.some((p) => p.effect === 'Allow' && p.busId === args[3]);
+          if (!allowed) {
+            return {
+              exitCode: 1,
+              stdout: '',
+              stderr: NOT_SHARED_OUTPUT(args[3]).join('\n'),
+            };
+          }
+          const guid = `00000000-0000-0000-0000-${String(++host.guids).padStart(12, '0')}`;
+          host.devices = host.devices.map((d) =>
+            d.BusId === args[3] ? { ...d, PersistedGuid: guid } : d,
+          );
+        }
         if (host.attachExit !== 0) {
           return {
             exitCode: host.attachExit,

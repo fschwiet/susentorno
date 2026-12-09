@@ -301,9 +301,11 @@ describe('attachment to WSL', () => {
     const unbound = await check({
       usb: { locate: async () => ({ ...detached, persistedGuid: null }) },
     });
-    expect(detailOf(unbound, 'Attachment to WSL')).toContain(
-      "'susentorno android-setup --isolation-name test'",
-    );
+    const text = detailOf(unbound, 'Attachment to WSL');
+    expect(text).toContain("'susentorno android-setup --isolation-name test'");
+    expect(text).toMatch(/USB tethering may be on/);
+    expect(text).toMatch(/[Uu]nplug the phone, or turn USB tethering off/);
+    expect(text.indexOf('nplug')).toBeLessThan(text.indexOf('android-setup'));
   });
 });
 

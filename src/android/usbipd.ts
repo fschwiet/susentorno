@@ -14,11 +14,18 @@
  *    profiles, scope localSubnet, tied to usbipd.exe. Reproduced by a real install in a
  *    disposable guest: tests/fixtures/usbipd-win/captured-v5.3.0-firewall-rule.json.
  *  - Usbipd/Wsl.cs: in NAT mode `attach --wsl` reaches the host at the WSL network's gateway.
+ *  - Usbipd/CommandHandlersCli.cs, `policy add|list|remove`: an Allow rule for the AutoBind
+ *    operation on a bus ID makes `attach` bind the device on that port itself, with no
+ *    elevation, whatever USB product it is now. A real `policy list` with no rules is in
+ *    tests/fixtures/usbipd-win/captured-v5.3.0-policy-list-empty.json; the rows are not captured.
+ *    `attach` of a device that is neither bound nor covered says "Device is not shared".
  *  - Microsoft Learn, "USB Device Registry Entries": a device with a serial has the instance
  *    ID USB\VID_xxxx&PID_xxxx\<serial>; one without gets a generated one containing `&`.
  *
  * Bus IDs and GUIDs are locators for the current attachment. They are never saved, and
- * the serial never becomes part of a command line: usbipd only ever gets a bus ID or a
+ * the serial never becomes part of a command line. The one exception is an AutoBind policy:
+ * usbipd keeps it by bus ID, so susentorno records the GUID of a policy it created, never the
+ * bus ID, and never uses a policy to decide which device is the phone: usbipd only ever gets a bus ID or a
  * GUID that this module read from its own `state` output and validated.
  */
 import { execa } from 'execa';
@@ -60,6 +67,8 @@ export class UsbipdAttachError extends UsbipdError {
     /** Another Windows program has the device open, so Windows will not give it up. */
     readonly heldByWindows: boolean,
     message: string,
+    /** The phone is neither bound nor covered by an AutoBind policy, so usbipd will not attach it. */
+    readonly notShared = false,
   ) {
     super(message);
   }
@@ -143,6 +152,16 @@ export interface UsbipdDevice {
   vidPid: string | null;
 }
 
+/** A rule of `usbipd policy list`. */
+export interface UsbipdPolicy {
+  guid: string;
+  effect: 'Allow' | 'Deny';
+  /** The USB port the rule is for; null for a rule by hardware ID. */
+  busId: string | null;
+  /** `18D1:4EE7`, for a rule by hardware ID. */
+  vidPid: string | null;
+}
+
 export interface UsbCandidate {
   serial: string;
   vidPid: string;
@@ -218,6 +237,18 @@ export function createUsbipd(run: UsbipdRun) {
     return matches[0];
   }
 
+  async function listPolicies(): Promise<UsbipdPolicy[]> {
+    const result = await call(['policy', 'list']);
+    const policies = result.exitCode === 0 ? parsePolicyList(result.stdout) : null;
+    if (!policies) {
+      throw new UsbipdError(
+        `usbipd policy list gave unexpected output (exit ${result.exitCode}): ` +
+          `${printable(result.stderr || result.stdout, 200)}. Check that usbipd-win 5.x is installed and its service is running.`,
+      );
+    }
+    return policies;
+  }
+
   async function unbindGuid(guid: string): Promise<boolean> {
     const result = await call(['unbind', '--guid', guid]);
     return result.exitCode === 0;
@@ -234,6 +265,61 @@ export function createUsbipd(run: UsbipdRun) {
 
     /** The one plugged-in device with this serial; refuses a missing, duplicated or unsafe serial. */
     locate,
+
+    /** The policy rules usbipd holds. Needs no elevation. */
+    listPolicies,
+
+    /**
+     * Makes sure an Allow rule for the AutoBind operation covers this USB port, adding one only
+     * when none does, so that `attach` binds whatever USB product the phone has on it. `created`
+     * is false for a rule that was already there, whoever made it. Needs elevation to add.
+     */
+    async ensureAutoBindPolicy(busId: string): Promise<{ guid: string; created: boolean }> {
+      requireBusId(busId);
+      const covering = (policies: UsbipdPolicy[]): UsbipdPolicy | undefined =>
+        policies.find((rule) => rule.effect === 'Allow' && rule.busId === busId);
+      const existing = covering(await listPolicies());
+      if (existing) return { guid: existing.guid, created: false };
+      const result = await call([
+        'policy',
+        'add',
+        '--effect',
+        'Allow',
+        '--operation',
+        'AutoBind',
+        '--busid',
+        busId,
+      ]);
+      if (result.exitCode !== 0) {
+        const text = result.stderr + result.stdout;
+        if (result.exitCode === 3 || /requires administrator privileges/i.test(text)) {
+          throw new UsbipdError(
+            'adding the usbipd policy for the phone needs an elevated (Administrator) terminal - rerun from one.',
+          );
+        }
+        throw new UsbipdError(
+          `usbipd policy add failed (exit ${result.exitCode}): ${printable(text.trim(), 200)}.`,
+        );
+      }
+      const added = covering(await listPolicies());
+      if (!added) {
+        throw new UsbipdError(
+          `usbipd added a policy for bus ID ${busId}, but it is not in 'usbipd policy list'. Check 'usbipd policy list', then rerun.`,
+        );
+      }
+      return { guid: added.guid, created: true };
+    },
+
+    /** Removes the policy with this GUID, and nothing else. Needs elevation. */
+    async removePolicy(guid: string): Promise<void> {
+      if (!GUID.test(guid)) throw new UsbipdError(`'${printable(guid, 40)}' is not a policy GUID.`);
+      const result = await call(['policy', 'remove', '--guid', guid]);
+      if (result.exitCode !== 0) {
+        throw new UsbipdError(
+          `could not remove the usbipd policy ${guid}. Run 'usbipd policy remove --guid ${guid}' in an elevated terminal.`,
+        );
+      }
+    },
 
     async listCandidates(): Promise<UsbListing> {
       const connected = (await readState()).filter((device) => device.busId !== null);
@@ -311,8 +397,7 @@ export function createUsbipd(run: UsbipdRun) {
      * attachment only: pass the one `locate` just returned. Needs no elevation.
      */
     async attach(busId: string): Promise<void> {
-      if (!BUS_ID.test(busId))
-        throw new UsbipdError(`'${printable(busId, 40)}' is not a USB bus ID.`);
+      requireBusId(busId);
       const result = await call(['attach', '--wsl', '--busid', busId]);
       if (result.exitCode !== 0) {
         const text = result.stderr + result.stdout;
@@ -323,6 +408,7 @@ export function createUsbipd(run: UsbipdRun) {
           `usbipd could not attach bus ID ${busId} (exit ${result.exitCode}): ${fact}. ` +
             'If another Windows program has the phone open (an adb.exe server, Android Studio, ' +
             'a phone manager), close it.',
+          NOT_SHARED.test(text),
         );
       }
     },
@@ -420,6 +506,10 @@ export function createUsbipd(run: UsbipdRun) {
 
 export type Usbipd = ReturnType<typeof createUsbipd>;
 
+function requireBusId(busId: string): void {
+  if (!BUS_ID.test(busId)) throw new UsbipdError(`'${printable(busId, 40)}' is not a USB bus ID.`);
+}
+
 /** Throws UsbipdError unless this is a serial that is safe to carry and print. */
 export function requireSerial(serial: string): void {
   if (!isUsbSerial(serial)) {
@@ -436,6 +526,9 @@ export function sameSerial(a: string | null, b: string | null): boolean {
 
 /** usbipd's words when Windows has the device open (the exact text for `Device busy` is from a real run). */
 const HELD_BY_WINDOWS = /Device busy|appears to be used by Windows/i;
+
+/** usbipd's words for a device that is neither bound nor covered by an AutoBind policy (from the usbipd.exe binary's strings). */
+const NOT_SHARED = /Device is not shared/i;
 
 /** The error and warning lines of an attach, each cleaned and cut; the whole output if there are none. */
 function attachFact(output: string): string {
@@ -503,6 +596,25 @@ function parseState(stdout: string): UsbipdDevice[] | null {
     });
   }
   return devices;
+}
+
+/**
+ * Null when the output is not the documented shape: a header line, then rows that begin with
+ * a GUID, then an effect, the operation and a bus ID and/or a VID:PID. A row it cannot read
+ * is a failure, not a rule to skip, since a skipped rule could be one that matters.
+ */
+function parsePolicyList(stdout: string): UsbipdPolicy[] | null {
+  const policies: UsbipdPolicy[] = [];
+  for (const line of stdout.split(/\r?\n/)) {
+    const tokens = line.trim().split(/\s+/);
+    if (tokens[0] === '' || !GUID.test(tokens[0])) continue;
+    const [guid, effect, operation, ...rest] = tokens;
+    if ((effect !== 'Allow' && effect !== 'Deny') || operation !== 'AutoBind') return null;
+    const busId = rest.find((token) => BUS_ID.test(token)) ?? null;
+    const hardware = rest.find((token) => /^[0-9A-F]{4}:[0-9A-F]{4}$/i.test(token));
+    policies.push({ guid, effect, busId, vidPid: hardware ? hardware.toUpperCase() : null });
+  }
+  return policies;
 }
 
 /* ---------------------------------------------------------------------------

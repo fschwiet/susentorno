@@ -18,9 +18,12 @@ import {
   asWindowsMask,
   capturedRule,
   fakeFirewall,
+  EMPTY_POLICY_LIST,
   fakeUsbipd,
   GUID_A,
+  GUID_B,
   HELD_ATTACH_OUTPUT,
+  NOT_SHARED_OUTPUT,
   OTHER_ATTACH_FAILURE,
   installerRow,
   narrowRow,
@@ -630,5 +633,136 @@ describe('usbipd adapter: attaching and detaching the phone', () => {
     await expect(
       createUsbipd(fakeUsbipd([PIXEL, twin]).run).locate('0A1B2C3D4E5F'),
     ).rejects.toBeInstanceOf(UsbipdDeviceAmbiguousError);
+  });
+});
+
+describe('usbipd adapter: AutoBind policies', () => {
+  const POLICY_ARGS = ['policy', 'add', '--effect', 'Allow', '--operation', 'AutoBind', '--busid'];
+
+  it('reads the CAPTURED empty policy list of a real usbipd-win as no policies', async () => {
+    const host = fakeUsbipd([]);
+    expect(EMPTY_POLICY_LIST).toContain('GUID');
+    expect(await createUsbipd(host.run).listPolicies()).toEqual([]);
+  });
+
+  it('reads rules by bus ID and by hardware ID', async () => {
+    const host = fakeUsbipd([]);
+    host.policies = [
+      { guid: GUID_A, effect: 'Allow', busId: '2-3' },
+      { guid: GUID_B, effect: 'Deny', busId: null, vidPid: '18d1:4ee7' },
+    ];
+    expect(await createUsbipd(host.run).listPolicies()).toEqual([
+      { guid: GUID_A, effect: 'Allow', busId: '2-3', vidPid: null },
+      { guid: GUID_B, effect: 'Deny', busId: null, vidPid: '18D1:4EE7' },
+    ]);
+  });
+
+  it('refuses a list it cannot read, rather than treating it as empty', async () => {
+    const run = async () => ({
+      exitCode: 0,
+      stdout: 'Policy rules:\r\n' + GUID_A + ' Maybe',
+      stderr: '',
+    });
+    await expect(createUsbipd(run).listPolicies()).rejects.toThrow(
+      /policy list gave unexpected output/,
+    );
+    const failing = async () => ({ exitCode: 1, stdout: '', stderr: 'usbipd: error: x' });
+    await expect(createUsbipd(failing).listPolicies()).rejects.toThrow(UsbipdError);
+  });
+
+  it('adds one Allow AutoBind policy for the bus ID and says it created it', async () => {
+    const host = fakeUsbipd([PIXEL]);
+    const result = await createUsbipd(host.run).ensureAutoBindPolicy('2-3');
+    expect(result.created).toBe(true);
+    expect(host.policies).toEqual([{ guid: result.guid, effect: 'Allow', busId: '2-3' }]);
+    expect(host.calls.filter((call) => call[1] === 'add')).toEqual([[...POLICY_ARGS, '2-3']]);
+  });
+
+  it('adds nothing when the same policy exists, and does not claim to have created it', async () => {
+    const host = fakeUsbipd([PIXEL]);
+    host.policies = [{ guid: GUID_A, effect: 'Allow', busId: '2-3' }];
+    expect(await createUsbipd(host.run).ensureAutoBindPolicy('2-3')).toEqual({
+      guid: GUID_A,
+      created: false,
+    });
+    expect(host.calls.some((call) => call[1] === 'add')).toBe(false);
+  });
+
+  it('is not satisfied by a Deny rule, a rule for another port or one for a hardware ID', async () => {
+    const host = fakeUsbipd([PIXEL]);
+    host.policies = [
+      { guid: GUID_A, effect: 'Deny', busId: '2-3' },
+      { guid: GUID_B, effect: 'Allow', busId: '2-4' },
+      {
+        guid: '33333333-3333-3333-3333-333333333333',
+        effect: 'Allow',
+        busId: null,
+        vidPid: '18D1:4EE7',
+      },
+    ];
+    expect((await createUsbipd(host.run).ensureAutoBindPolicy('2-3')).created).toBe(true);
+  });
+
+  it('refuses a bus ID that is not one, before asking usbipd', async () => {
+    const host = fakeUsbipd([]);
+    await expect(createUsbipd(host.run).ensureAutoBindPolicy('2-3 --busid 1-1')).rejects.toThrow(
+      UsbipdError,
+    );
+    expect(host.calls).toEqual([]);
+  });
+
+  it('says a policy needs an elevated terminal when usbipd refuses to add it', async () => {
+    const host = fakeUsbipd([PIXEL]);
+    host.policyAddExit = 3;
+    await expect(createUsbipd(host.run).ensureAutoBindPolicy('2-3')).rejects.toThrow(
+      /needs an elevated \(Administrator\) terminal/,
+    );
+  });
+
+  it('removes a policy by its GUID only, and fails when usbipd will not', async () => {
+    const host = fakeUsbipd([]);
+    host.policies = [
+      { guid: GUID_A, effect: 'Allow', busId: '2-3' },
+      { guid: GUID_B, effect: 'Allow', busId: '2-4' },
+    ];
+    const usb = createUsbipd(host.run);
+    await usb.removePolicy(GUID_A);
+    expect(host.policies.map((p) => p.guid)).toEqual([GUID_B]);
+    expect(host.calls.filter((call) => call[1] === 'remove')).toEqual([
+      ['policy', 'remove', '--guid', GUID_A],
+    ]);
+    host.policyRemoveExit = 1;
+    await expect(usb.removePolicy(GUID_B)).rejects.toThrow(
+      `Run 'usbipd policy remove --guid ${GUID_B}' in an elevated terminal.`,
+    );
+    await expect(usb.removePolicy('not-a-guid; calc')).rejects.toThrow(UsbipdError);
+  });
+
+  it('recognizes an attach of a phone that is neither bound nor covered by a policy', async () => {
+    const host = fakeUsbipd([PIXEL]);
+    const error = (await createUsbipd(host.run)
+      .attach('2-3')
+      .catch((caught: unknown) => caught)) as UsbipdAttachError;
+    expect(error).toBeInstanceOf(UsbipdAttachError);
+    expect(error.notShared).toBe(true);
+    expect(error.heldByWindows).toBe(false);
+    expect(NOT_SHARED_OUTPUT('2-3').join('\n')).toContain('Device is not shared');
+  });
+
+  it('attaches an unbound phone that a policy covers, which usbipd binds itself', async () => {
+    const host = fakeUsbipd([PIXEL]);
+    host.policies = [{ guid: GUID_A, effect: 'Allow', busId: '2-3' }];
+    await createUsbipd(host.run).attach('2-3');
+    expect(host.devices[0].ClientIPAddress).not.toBeNull();
+  });
+
+  it('does not take another failed attach for an unshared phone', async () => {
+    const host = fakeUsbipd([{ ...PIXEL, PersistedGuid: GUID_A }]);
+    host.attachExit = 1;
+    host.attachOutput = OTHER_ATTACH_FAILURE.join('\r\n');
+    const error = (await createUsbipd(host.run)
+      .attach('2-3')
+      .catch((caught: unknown) => caught)) as UsbipdAttachError;
+    expect(error.notShared).toBe(false);
   });
 });

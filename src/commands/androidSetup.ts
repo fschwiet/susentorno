@@ -5,6 +5,7 @@ import {
   clearAndroidSetup,
   type AssignDeviceResult,
   type ClearAndroidSetupResult,
+  type PolicyRemoval,
   type RecordedPhoneOutcome,
 } from '../android/androidSetup';
 import { realDockerCli, type DockerCli } from '../android/dockerCli';
@@ -107,7 +108,10 @@ export async function executeAndroidSetup(
       const usbError = cleared.usb?.kind === 'failed' ? cleared.usb.error : undefined;
       const recordError =
         cleared.recordedPhone?.outcome === 'failed' ? cleared.recordedPhone.error : undefined;
-      const failure = [cleared.ruleError, usbError, recordError].filter(Boolean).join(' ');
+      const policyError = cleared.policy.kind === 'failed' ? cleared.policy.error : undefined;
+      const failure = [cleared.ruleError, usbError, policyError, recordError]
+        .filter(Boolean)
+        .join(' ');
       return failure === '' ? 0 : fail(failure);
     }
     const serial = options.serial ?? (await chooseUsbPhone(env, usb));
@@ -209,12 +213,29 @@ function reportAssigned(env: AndroidSetupEnvironment, result: AssignDeviceResult
   env.out(`${COMMAND}: ${messages[result.change]}`);
   env.out(`  The host firewall admits guests to ${result.hostIp}:${ADB_SSH_PORT}.`);
   reportRecordedPhone(env, result.recordedPhone);
+  if (result.policy) reportPolicyRemoval(env, result.policy);
+  if (result.policy?.kind === 'failed') env.err(`${COMMAND}: warning: ${result.policy.error}`);
   const usb = result.usb;
   if (!usb) return;
   env.out(
     `  usbipd-win: ${usb.newlyBound ? 'bound' : 'was already bound:'} bus ${usb.busId}. USB/IP (TCP 3240) is limited to ` +
       `the WSL network ${usb.wsl.subnet} (host address ${usb.wsl.address}), and the effective firewall rules were read back to confirm it.`,
   );
+  env.out(
+    usb.policy.created
+      ? `  Added a usbipd AutoBind policy for USB port bus ${usb.busId}, so hosting can attach the phone without a bind if it comes back as another USB product, such as with USB tethering on.`
+      : `  A usbipd AutoBind policy for USB port bus ${usb.busId} was already there.`,
+  );
+  if (usb.earlierPolicyRemoved) {
+    env.out(
+      `  Removed the earlier AutoBind policy ${usb.earlierPolicyRemoved}, for the port the phone was on before.`,
+    );
+  }
+  if (usb.earlierPolicyError) {
+    env.err(
+      `${COMMAND}: warning: the earlier AutoBind policy is still there: ${usb.earlierPolicyError}`,
+    );
+  }
   if (usb.staleRemoved > 0) {
     env.out(
       `  Removed ${usb.staleRemoved} earlier bind(s) of this phone under a different USB product.`,
@@ -231,6 +252,18 @@ function reportAssigned(env: AndroidSetupEnvironment, result: AssignDeviceResult
     env.err(
       `${COMMAND}: warning: adb.exe is running on this host (process ${usb.adbProcesses.join(', ')}). ` +
         "It can hold the phone so it cannot be attached to WSL. Stop it with 'adb kill-server'.",
+    );
+  }
+}
+
+function reportPolicyRemoval(env: AndroidSetupEnvironment, policy: PolicyRemoval): void {
+  if (policy.kind === 'removed') {
+    env.out(
+      `  removed the AutoBind policy ${policy.guid} that android-setup had made for the phone's USB port.`,
+    );
+  } else if (policy.kind === 'kept') {
+    env.out(
+      `  kept the AutoBind policy ${policy.guid}: another saved assignment on this host still relies on it.`,
     );
   }
 }
@@ -252,6 +285,7 @@ function reportCleared(env: AndroidSetupEnvironment, result: ClearAndroidSetupRe
         "List binds with 'usbipd list' and remove one with 'usbipd unbind --guid <guid>' in an elevated terminal.",
     );
   }
+  reportPolicyRemoval(env, result.policy);
   if (result.endpoint === 'down') return;
   const state =
     result.endpoint === 'listening'
