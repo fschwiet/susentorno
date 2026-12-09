@@ -6,7 +6,7 @@
 
 **Category:** bug
 
-**Status:** ready-for-review
+**Status:** resolved
 
 Found in [ticket 22](22-check-the-usb-assumptions-on-the-physical-host.md), with a host `adb` server holding the phone. The real output is recorded there.
 
