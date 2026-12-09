@@ -51,7 +51,7 @@ Real `usbipd state` entry after `bind` (the attached entry also has `ClientIPAdd
   "BusId": "1-1",
   "ClientIPAddress": null,
   "Description": "Galaxy A07, SAMSUNG Mobile USB Modem #2, SAMSUNG Android ADB Interface",
-  "InstanceId": "USB\VID_04E8&PID_6860\<serial>",
+  "InstanceId": "USB\\VID_04E8&PID_6860\\<serial>",
   "IsForced": false,
   "PersistedGuid": "<guid>",
   "StubInstanceId": null
