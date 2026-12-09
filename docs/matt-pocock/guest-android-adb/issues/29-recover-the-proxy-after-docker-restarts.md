@@ -6,7 +6,7 @@
 
 **Category:** bug
 
-**Status:** ready-for-review
+**Status:** resolved
 
 Found while doing [ticket 22](22-check-the-usb-assumptions-on-the-physical-host.md), but not specific to Android. After `docker desktop restart`, and after `docker desktop stop`, `wsl --shutdown`, `docker desktop start`, the Envoy container stayed `Exited (0)` despite `restart: unless-stopped`. Hosting logged nothing about it, and its ADB message said `The proxy stack is not affected`. Guest web access was not tried.
 

@@ -6,7 +6,7 @@
 
 **Category:** bug
 
-**Status:** ready-for-review
+**Status:** resolved
 
 Found in [ticket 22](22-check-the-usb-assumptions-on-the-physical-host.md). With USB tethering on, the phone returned under another USB product that was not bound, and Windows got a network adapter from it with a default route. A guest can run shell commands on the phone. Whether it can turn tethering on that way is not tested. One phone also had a default USB configuration that enabled tethering on unlock.
 

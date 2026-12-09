@@ -6,7 +6,7 @@
 
 **Category:** bug
 
-**Status:** ready-for-review
+**Status:** resolved
 
 Found in [ticket 22](22-check-the-usb-assumptions-on-the-physical-host.md). After one reboot the WSL adapter had the same name and address but a new interface GUID. The `usbipd` rule still held the old GUID, so hosting refused to start and `usbipd attach` failed. `android-setup` repaired it. `wsl --shutdown` and Docker Desktop restarts did not change the GUID.
 
