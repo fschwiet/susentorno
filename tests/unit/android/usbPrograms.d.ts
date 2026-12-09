@@ -1,11 +1,15 @@
 // The fixed programs that run in the ADB image are plain JavaScript, so that the image
 // needs no build step. These describe what the tests import from them.
 declare module '*/android-adb/usbSysfs.mjs' {
-  export function listUsbDevices(root?: string): {
+  export function listUsbDevices(
+    root?: string,
+    options?: { interfaceSeparator?: string },
+  ): {
     serial: string | null;
     vendorId: string | null;
     productId: string | null;
     node: string;
+    hasAdbInterface: boolean;
   }[];
 }
 

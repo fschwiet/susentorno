@@ -77,7 +77,7 @@ describe('susentorno android-check', () => {
           vidPid: null,
         }),
       },
-      linux: { listDevices: async () => [{ serial: 'SERIAL1', node }] },
+      linux: { listDevices: async () => [{ serial: 'SERIAL1', node, hasAdbInterface: true }] },
       findContainers: async () => [
         {
           id: 'c1',

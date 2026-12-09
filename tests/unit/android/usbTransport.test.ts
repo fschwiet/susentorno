@@ -24,7 +24,7 @@ function setup(windows: FakeDevice[] = [BOUND]) {
     events,
     /** What Docker Desktop's kernel lists. Attaching the bus ID adds `onAttach`. */
     linux: [] as LinuxUsbDevice[],
-    onAttach: [{ serial: SERIAL, node: NODE }] as LinuxUsbDevice[],
+    onAttach: [{ serial: SERIAL, node: NODE, hasAdbInterface: true }] as LinuxUsbDevice[],
     /** Runs after the helper changed the node, as a replug would. */
     afterGrant: () => {},
     grantError: undefined as Error | undefined,
@@ -115,8 +115,8 @@ describe('attaching and verifying the assigned phone', () => {
   it('grants the node the serial has now, not one belonging to another phone on the Linux side', async () => {
     const { world, transport } = setup();
     world.onAttach = [
-      { serial: 'OTHERPHONE99', node: '/dev/bus/usb/001/002' },
-      { serial: SERIAL.toLowerCase(), node: NODE },
+      { serial: 'OTHERPHONE99', node: '/dev/bus/usb/001/002', hasAdbInterface: true },
+      { serial: SERIAL.toLowerCase(), node: NODE, hasAdbInterface: true },
     ];
     expect((await transport.acquire()).grant?.node).toBe(NODE);
   });
@@ -132,7 +132,7 @@ describe('attaching and verifying the assigned phone', () => {
     const first = await transport.acquire();
     await first.release();
     world.usb.devices = [{ ...BOUND, BusId: '1-7', ClientIPAddress: null }];
-    world.onAttach = [{ serial: SERIAL, node: '/dev/bus/usb/002/009' }];
+    world.onAttach = [{ serial: SERIAL, node: '/dev/bus/usb/002/009', hasAdbInterface: true }];
     world.events.length = 0;
     const second = await transport.acquire();
     expect(world.events[0]).toBe('attach 1-7');
@@ -144,18 +144,19 @@ describe('attaching and verifying the assigned phone', () => {
       [
         'another serial on the Linux side',
         (w: ReturnType<typeof setup>['world']) =>
-          (w.onAttach = [{ serial: 'OTHERPHONE99', node: NODE }]),
+          (w.onAttach = [{ serial: 'OTHERPHONE99', node: NODE, hasAdbInterface: true }]),
       ],
       [
         'no serial on the Linux side',
-        (w: ReturnType<typeof setup>['world']) => (w.onAttach = [{ serial: null, node: NODE }]),
+        (w: ReturnType<typeof setup>['world']) =>
+          (w.onAttach = [{ serial: null, node: NODE, hasAdbInterface: true }]),
       ],
       [
         'the serial twice on the Linux side',
         (w: ReturnType<typeof setup>['world']) =>
           (w.onAttach = [
-            { serial: SERIAL, node: NODE },
-            { serial: SERIAL, node: '/dev/bus/usb/001/005' },
+            { serial: SERIAL, node: NODE, hasAdbInterface: true },
+            { serial: SERIAL, node: '/dev/bus/usb/001/005', hasAdbInterface: true },
           ]),
       ],
       [
@@ -187,8 +188,8 @@ describe('attaching and verifying the assigned phone', () => {
 
     it('a phone that was replugged between the serial check and the grant', async () => {
       for (const after of [
-        [{ serial: 'OTHERPHONE99', node: NODE }],
-        [{ serial: SERIAL, node: '/dev/bus/usb/001/005' }],
+        [{ serial: 'OTHERPHONE99', node: NODE, hasAdbInterface: true }],
+        [{ serial: SERIAL, node: '/dev/bus/usb/001/005', hasAdbInterface: true }],
         [],
       ]) {
         const { world, transport } = setup();
@@ -296,6 +297,53 @@ describe('attaching and verifying the assigned phone', () => {
       expect(error).toBeInstanceOf(DeviceUnavailableError);
       expect(error).not.toBeInstanceOf(DeviceUnverifiedError);
       expect(error.message).toMatch(/unplugged/);
+    });
+  });
+
+  describe('offers no ADB interface', () => {
+    function withoutAdb(world: ReturnType<typeof setup>['world']) {
+      world.onAttach = [{ serial: SERIAL, node: NODE, hasAdbInterface: false }];
+    }
+
+    it('is waiting for the phone, naming USB debugging, and grants nothing', async () => {
+      const { world, transport } = setup();
+      withoutAdb(world);
+      const error = await failure(transport.acquire());
+      expect(error).toBeInstanceOf(DeviceUnavailableError);
+      expect(error.message).toContain('USB debugging');
+      expect((error as DeviceUnavailableError).action).toContain(
+        'USB debugging in Developer options',
+      );
+      expect((error as DeviceUnavailableError).action).toContain('returns by itself');
+      expect(world.grants).toEqual([]);
+      expect(world.events.some((event) => event.startsWith('grant'))).toBe(false);
+    });
+
+    it('detaches the phone, and clears the record once that is confirmed', async () => {
+      const { world, transport } = setup();
+      withoutAdb(world);
+      await failure(transport.acquire());
+      expect(world.events.at(-1)).toBe('detach 2-3');
+      expect(world.usb.devices[0].ClientIPAddress).toBeNull();
+      expect(world.record.at(-1)).toBe('clear');
+    });
+
+    it('keeps the record when the detach fails', async () => {
+      const { world, transport } = setup();
+      withoutAdb(world);
+      world.usb.detachExit = 1;
+      const error = await failure(transport.acquire());
+      expect(world.record).not.toContain('clear');
+      expect(error.message).toContain('could not detach');
+    });
+
+    it('is served once the phone offers ADB', async () => {
+      const { world, transport } = setup();
+      withoutAdb(world);
+      await failure(transport.acquire());
+      world.onAttach = [{ serial: SERIAL, node: NODE, hasAdbInterface: true }];
+      const device = await transport.acquire();
+      expect(device.grant?.node).toBe(NODE);
     });
   });
 
@@ -421,7 +469,7 @@ describe('attaching and verifying the assigned phone', () => {
 
     it('says so when the phone cannot be detached afterwards', async () => {
       const { world, transport } = setup();
-      world.onAttach = [{ serial: 'OTHERPHONE99', node: NODE }];
+      world.onAttach = [{ serial: 'OTHERPHONE99', node: NODE, hasAdbInterface: true }];
       world.usb.detachExit = 1;
       const error = await failure(transport.acquire());
       expect(error).not.toBeInstanceOf(DeviceUnverifiedError);
@@ -487,7 +535,7 @@ describe('a device swapped in at the bus ID', () => {
       if (args[0] === 'attach') world.usb.devices = [OTHER, ...world.usb.devices.slice(1)];
       return inner(args);
     };
-    world.onAttach = [{ serial: 'OTHERPHONE99', node: NODE }];
+    world.onAttach = [{ serial: 'OTHERPHONE99', node: NODE, hasAdbInterface: true }];
   }
 
   it('is detached again, though the saved serial is not the one attached', async () => {
@@ -526,7 +574,7 @@ describe('a device swapped in at the bus ID', () => {
     const { world, transport } = setup();
     world.afterGrant = () => {
       world.usb.devices = [{ ...OTHER, ClientIPAddress: '172.26.144.2' }];
-      world.linux = [{ serial: 'OTHERPHONE99', node: NODE }];
+      world.linux = [{ serial: 'OTHERPHONE99', node: NODE, hasAdbInterface: true }];
     };
     expect(await failure(transport.acquire())).toBeInstanceOf(DeviceUnverifiedError);
     expect(world.usb.devices[0].ClientIPAddress).toBeNull();
@@ -556,14 +604,14 @@ describe('the record of what this transport attached', () => {
 
   it('is removed once a rejected phone is confirmed detached', async () => {
     const { world, transport } = setup();
-    world.onAttach = [{ serial: 'OTHERPHONE99', node: NODE }];
+    world.onAttach = [{ serial: 'OTHERPHONE99', node: NODE, hasAdbInterface: true }];
     await failure(transport.acquire());
     expect(world.record).toEqual([`save ${SERIAL}`, 'clear']);
   });
 
   it('is kept when the detach of a rejected phone fails, so the next start retries', async () => {
     const { world, transport } = setup();
-    world.onAttach = [{ serial: 'OTHERPHONE99', node: NODE }];
+    world.onAttach = [{ serial: 'OTHERPHONE99', node: NODE, hasAdbInterface: true }];
     world.usb.detachExit = 1;
     await failure(transport.acquire());
     expect(world.record).toEqual([`save ${SERIAL}`]);

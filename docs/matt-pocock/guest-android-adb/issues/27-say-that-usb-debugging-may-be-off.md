@@ -6,11 +6,11 @@
 
 **Category:** bug
 
-**Status:** ready-for-agent
+**Status:** ready-for-review
 
 Found in [ticket 22](22-check-the-usb-assumptions-on-the-physical-host.md). The phone was attached with no ADB interface. Hosting's last message stayed `the assigned serial is no longer attached`, and `android-check` said to rerun in a few seconds. The kernel log showed a reattach about every 33 s.
 
-- [ ] Both messages mention USB debugging in this case.
+- [x] Both messages mention USB debugging in this case.
 - [ ] Turning USB debugging off and on while hosting is checked on the physical host (done by the maintainer in [ticket 23](23-accept-the-feature-on-the-physical-host.md), not by the agent).
 
 ## Comments
@@ -60,11 +60,11 @@ With USB debugging off, the assigned phone still connects with its serial. Hosti
 - The operator guide (`setup-android.md`): add the new hosting line and `android-check` wording to the troubleshooting table. The docs tests that pin quoted product strings must keep passing.
 
 **Acceptance criteria:**
-- [ ] Unit (sysfs listing): a fixture device with an `ff/42/01` interface is flagged as having ADB. One with only MTP-like or modem-like interfaces, or with malformed class files, is not.
-- [ ] Unit (transport): the assigned serial attaches without an ADB interface. `acquire()` rejects with `DeviceUnavailableError` mentioning USB debugging, `grantNode` is never called, the phone is detached, and the record is cleared.
-- [ ] Unit (service): this produces `waiting for phone` with the debugging action and no change to the restart count. When the fake then shows an ADB interface, the service reaches `ready`.
-- [ ] Unit (`android-check`): the Linux-listing check fails mentioning USB debugging when the serial is listed without an ADB interface, and the not-attached failure for a bound phone mentions USB debugging as a possible cause.
-- [ ] The operator guide matches, and the `unit` and `cli` tiers pass.
+- [x] Unit (sysfs listing): a fixture device with an `ff/42/01` interface is flagged as having ADB. One with only MTP-like or modem-like interfaces, or with malformed class files, is not.
+- [x] Unit (transport): the assigned serial attaches without an ADB interface. `acquire()` rejects with `DeviceUnavailableError` mentioning USB debugging, `grantNode` is never called, the phone is detached, and the record is cleared.
+- [x] Unit (service): this produces `waiting for phone` with the debugging action and no change to the restart count. When the fake then shows an ADB interface, the service reaches `ready`.
+- [x] Unit (`android-check`): the Linux-listing check fails mentioning USB debugging when the serial is listed without an ADB interface, and the not-attached failure for a bound phone mentions USB debugging as a possible cause.
+- [x] The operator guide matches, and the `unit` and `cli` tiers pass.
 
 **Out of scope:**
 - Reading interfaces on the Windows side (PnP) in `android-check` or hosting.

@@ -85,8 +85,8 @@ function healthy(calls: string[] = []): AndroidCheckDeps {
       listDevices: async () => {
         calls.push('list');
         return [
-          { serial: 'OTHER', node: '/dev/bus/usb/001/002' },
-          { serial: SERIAL, node: NODE },
+          { serial: 'OTHER', node: '/dev/bus/usb/001/002', hasAdbInterface: true },
+          { serial: SERIAL, node: NODE, hasAdbInterface: true },
         ];
       },
     },
@@ -297,6 +297,7 @@ describe('attachment to WSL', () => {
     const bound = await check({ usb: { locate: async () => detached } });
     expect(outcomes(bound)).toEqual(['PASS', 'FAIL', ...Array(4).fill('INCONCLUSIVE')]);
     expect(detailOf(bound, 'Attachment to WSL')).toContain('not attached');
+    expect(detailOf(bound, 'Attachment to WSL')).toContain('USB debugging');
     const unbound = await check({
       usb: { locate: async () => ({ ...detached, persistedGuid: null }) },
     });
@@ -309,25 +310,40 @@ describe('attachment to WSL', () => {
 describe('current node', () => {
   it('passes with the one Linux device that has the serial, whatever the case', async () => {
     const report = await check({
-      linux: { listDevices: async () => [{ serial: 'serial1', node: NODE }] },
+      linux: {
+        listDevices: async () => [{ serial: 'serial1', node: NODE, hasAdbInterface: true }],
+      },
     });
     expect(report.result).toBe('PASS');
     expect(detailOf(report, 'Current node')).toContain(NODE);
   });
 
   it.each([
-    ['none has the serial', [{ serial: 'OTHER', node: '/dev/bus/usb/001/002' }]],
+    [
+      'none has the serial',
+      [{ serial: 'OTHER', node: '/dev/bus/usb/001/002', hasAdbInterface: true }],
+    ],
     ['no device is listed', []],
     [
       'two have it',
       [
-        { serial: SERIAL, node: NODE },
-        { serial: SERIAL, node: '/dev/bus/usb/001/006' },
+        { serial: SERIAL, node: NODE, hasAdbInterface: true },
+        { serial: SERIAL, node: '/dev/bus/usb/001/006', hasAdbInterface: true },
       ],
     ],
   ])('fails when %s', async (_case, devices) => {
     const report = await check({ linux: { listDevices: async () => devices } });
     expect(outcomes(report)).toEqual(['PASS', 'PASS', 'FAIL', ...Array(3).fill('INCONCLUSIVE')]);
+  });
+
+  it('fails, saying USB debugging may be off, when the serial is listed with no ADB interface', async () => {
+    const report = await check({
+      linux: {
+        listDevices: async () => [{ serial: SERIAL, node: NODE, hasAdbInterface: false }],
+      },
+    });
+    expect(outcomes(report)).toEqual(['PASS', 'PASS', 'FAIL', ...Array(3).fill('INCONCLUSIVE')]);
+    expect(detailOf(report, 'Current node')).toContain('USB debugging may be off');
   });
 
   it('is INCONCLUSIVE when the Linux side cannot be read', async () => {

@@ -22,6 +22,11 @@ export interface LinuxUsbDevice {
   serial: string | null;
   /** `/dev/bus/usb/BBB/DDD`, where it is now. Device numbers are reused. */
   node: string;
+  /**
+   * Whether it has an interface with ADB's class, subclass and protocol (ff/42/01). A phone
+   * with USB debugging off, or in a USB mode that leaves ADB out, has none.
+   */
+  hasAdbInterface: boolean;
 }
 
 /** What the host learns and changes on the Linux side of the attachment, in Docker Desktop's VM. */
@@ -103,7 +108,7 @@ function parseDevices(stdout: string): LinuxUsbDevice[] | null {
     const node = item?.node;
     if (typeof node !== 'string' || !NODE_PATTERN.test(node)) continue;
     const serial = typeof item.serial === 'string' && isUsbSerial(item.serial) ? item.serial : null;
-    devices.push({ serial, node });
+    devices.push({ serial, node, hasAdbInterface: item.hasAdbInterface === true });
   }
   return devices;
 }

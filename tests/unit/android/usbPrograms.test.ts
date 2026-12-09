@@ -14,6 +14,13 @@ import { parseWatchArguments, watchDevice } from '../../../templates/android-adb
  * proxy-stack tier (tests/proxy-stack/adbUsbPrograms.test.ts).
  */
 
+/*
+ * The kernel names an interface `<device>:<config>.<n>`. A colon cannot be in a Windows file
+ * name, so on Windows the fixtures use another separator, which the listing takes as a test option.
+ */
+const INTERFACE_SEPARATOR = process.platform === 'win32' ? '_' : ':';
+const list = () => listUsbDevices(root, { interfaceSeparator: INTERFACE_SEPARATOR });
+
 let root: string;
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'susentorno-usb-programs-'));
@@ -23,7 +30,18 @@ afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 function plug(
   name: string,
-  { serial, bus = '1', device = '2' }: { serial?: string; bus?: string; device?: string },
+  {
+    serial,
+    bus = '1',
+    device = '2',
+    interfaces = [],
+  }: {
+    serial?: string;
+    bus?: string;
+    device?: string;
+    /** Each interface's class, subclass and protocol files, as the device supplies them. */
+    interfaces?: { cls?: string; sub?: string; protocol?: string }[];
+  },
 ): void {
   const directory = join(root, 'sys', 'bus', 'usb', 'devices', name);
   mkdirSync(directory, { recursive: true });
@@ -31,6 +49,18 @@ function plug(
   for (const [file, value] of Object.entries({ ...files, ...(serial ? { serial } : {}) })) {
     writeFileSync(join(directory, file), `${value}\n`);
   }
+  interfaces.forEach((entry, index) => {
+    const interfaceDirectory = join(directory, `${name}${INTERFACE_SEPARATOR}1.${index}`);
+    mkdirSync(interfaceDirectory, { recursive: true });
+    const values = {
+      bInterfaceClass: entry.cls,
+      bInterfaceSubClass: entry.sub,
+      bInterfaceProtocol: entry.protocol,
+    };
+    for (const [file, value] of Object.entries(values)) {
+      if (value !== undefined) writeFileSync(join(interfaceDirectory, file), `${value}\n`);
+    }
+  });
   const node = join(root, 'dev', 'bus', 'usb', bus.padStart(3, '0'), device.padStart(3, '0'));
   mkdirSync(dirname(node), { recursive: true });
   writeFileSync(node, '');
@@ -45,12 +75,68 @@ describe('listing the kernel USB devices', () => {
     plug('1-3', {});
     // A root hub, which the kernel lists beside the devices.
     plug('usb1', { serial: 'vhci_hcd.0' });
-    const devices = listUsbDevices(root).sort((a, b) => a.node.localeCompare(b.node));
+    const devices = list().sort((a, b) => a.node.localeCompare(b.node));
     expect(devices).toEqual([
-      { serial: 'SIMPHONE0001', vendorId: '18d1', productId: '4ee7', node: '/dev/bus/usb/001/002' },
-      { serial: null, vendorId: '18d1', productId: '4ee7', node: '/dev/bus/usb/001/002' },
-      { serial: 'SIMPHONE0002', vendorId: '18d1', productId: '4ee7', node: '/dev/bus/usb/002/017' },
+      {
+        serial: 'SIMPHONE0001',
+        vendorId: '18d1',
+        productId: '4ee7',
+        node: '/dev/bus/usb/001/002',
+        hasAdbInterface: false,
+      },
+      {
+        serial: null,
+        vendorId: '18d1',
+        productId: '4ee7',
+        node: '/dev/bus/usb/001/002',
+        hasAdbInterface: false,
+      },
+      {
+        serial: 'SIMPHONE0002',
+        vendorId: '18d1',
+        productId: '4ee7',
+        node: '/dev/bus/usb/002/017',
+        hasAdbInterface: false,
+      },
     ]);
+  });
+
+  describe('the ADB interface flag', () => {
+    const adb = { cls: 'ff', sub: '42', protocol: '01' };
+    const flagOf = (interfaces: { cls?: string; sub?: string; protocol?: string }[]) => {
+      plug('1-1', { serial: 'SIMPHONE0001', interfaces });
+      return list()[0].hasAdbInterface;
+    };
+
+    it('is set for a device with an ff/42/01 interface among others', () => {
+      expect(
+        flagOf([
+          { cls: '06', sub: '01', protocol: '01' },
+          { cls: '0a', sub: '00', protocol: '00' },
+          adb,
+        ]),
+      ).toBe(true);
+    });
+
+    it('is not set for MTP-like and modem-like interfaces only', () => {
+      expect(
+        flagOf([
+          { cls: '06', sub: '01', protocol: '01' },
+          { cls: '02', sub: '02', protocol: '01' },
+          { cls: 'ff', sub: '00', protocol: '00' },
+        ]),
+      ).toBe(false);
+    });
+
+    it.each([
+      ['uppercase', { cls: 'FF', sub: '42', protocol: '01' }],
+      ['a prefix', { cls: '0xff', sub: '42', protocol: '01' }],
+      ['one digit', { cls: 'ff', sub: '42', protocol: '1' }],
+      ['trailing text', { cls: 'ff', sub: '42', protocol: '01 extra' }],
+      ['a missing file', { cls: 'ff', sub: '42' }],
+    ])('is not set when a class file is malformed: %s', (_name, entry) => {
+      expect(flagOf([entry])).toBe(false);
+    });
   });
 
   it('lists nothing while the kernel has no USB subsystem', () => {

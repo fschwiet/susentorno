@@ -255,8 +255,9 @@ export async function runAndroidCheck(
               windows.persistedGuid === null
                 ? `Windows shows the phone but it is not attached to WSL, and it is not bound either. ` +
                     `Run 'susentorno android-setup${flag}' to bind it again; the run then attaches it.`
-                : `Windows shows the phone but it is not attached to WSL. The run attaches it; ` +
-                    `read its ADB lines for what is stopping that.`,
+                : `Windows shows the phone but it is not attached to WSL. The run attaches it. One possible ` +
+                    `cause is USB debugging being off: hosting detaches a phone that offers no ADB interface. ` +
+                    `Check USB debugging in Developer options, and read the run's ADB lines for what is stopping the attach.`,
             ),
     ],
     [
@@ -271,6 +272,12 @@ export async function runAndroidCheck(
         const matches = listed.filter((entry) => sameSerial(entry.serial, serial));
         if (matches.length === 1) {
           node = matches[0].node;
+          if (!matches[0].hasAdbInterface) {
+            return fail(
+              `the Linux side lists it at ${node}, but it offers no ADB interface, so USB debugging may be off ` +
+                `(or its USB mode leaves ADB out). Turn on USB debugging in Developer options; hosting then serves it by itself.`,
+            );
+          }
           return pass(`the Linux side lists it at ${node}`);
         }
         return fail(

@@ -9,7 +9,7 @@ import {
   type DeviceTransport,
   type OpenContainerProgram,
 } from './deviceTransport';
-import { ADB_DEVICE_GROUP_ID, type UsbLinuxSide } from './usbLinux';
+import { ADB_DEVICE_GROUP_ID, type LinuxUsbDevice, type UsbLinuxSide } from './usbLinux';
 import {
   printable,
   requireSerial,
@@ -102,10 +102,13 @@ export function createUsbTransport({
   }
 
   /**
-   * The node of the one device on the Linux side with the serial. Just after attaching, it
+   * The one device on the Linux side with the serial. Just after attaching, it
    * waits for the device to appear; later, one that is not there has been unplugged.
    */
-  async function resolveNode(waitToAppear: boolean, attachedBusId?: string): Promise<string> {
+  async function resolveDevice(
+    waitToAppear: boolean,
+    attachedBusId?: string,
+  ): Promise<LinuxUsbDevice> {
     for (let attempt = 1; ; attempt++) {
       const found = (await linux.listDevices()).filter((device) =>
         sameSerial(device.serial, serial),
@@ -115,7 +118,7 @@ export function createUsbTransport({
           `${found.length} devices on the Linux side have the assigned serial, so none can be shown to be the phone`,
         );
       }
-      if (found.length === 1) return found[0].node;
+      if (found.length === 1) return found[0];
       if (!waitToAppear) {
         throw new DeviceUnverifiedError(
           'the phone was unplugged or replugged while its node was being prepared, and the device ' +
@@ -215,10 +218,23 @@ export function createUsbTransport({
           }
           throw error;
         }
-        const node = await resolveNode(true, busId);
+        const found = await resolveDevice(true, busId);
+        const node = found.node;
+        if (!found.hasAdbInterface) {
+          // Nothing is granted to a phone the ADB server could not use. It cannot be told
+          // whether debugging is off or the USB mode leaves ADB out, so this says "may be".
+          throw new DeviceUnavailableError(
+            'the phone is attached but offers no ADB interface, so USB debugging may be off, ' +
+              'or its USB mode may leave ADB out',
+            {
+              action:
+                'Turn on USB debugging in Developer options on the phone. Access then returns by itself',
+            },
+          );
+        }
         await linux.grantNode(node);
         // Device numbers are reused: it could have been replugged while the helper ran.
-        const after = await resolveNode(false);
+        const after = (await resolveDevice(false)).node;
         if (after !== node) {
           throw new DeviceUnverifiedError(
             `the phone moved from ${node} to ${after} while its node was being prepared`,

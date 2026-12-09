@@ -375,13 +375,16 @@ function usbPhone() {
     return result;
   };
   let attached = false;
+  let offersAdb = true;
   const transport = createUsbTransport({
     serial: '0A1B2C3D4E5F',
     isolationName: 'test',
     usb: createUsbipd((args) => usb.run(args)),
     linux: {
       listDevices: async () =>
-        attached ? [{ serial: '0A1B2C3D4E5F', node: '/dev/bus/usb/001/004' }] : [],
+        attached
+          ? [{ serial: '0A1B2C3D4E5F', node: '/dev/bus/usb/001/004', hasAdbInterface: offersAdb }]
+          : [],
       grantNode: async () => {},
     },
     record: { save: () => void record.push('save'), clear: () => void record.push('clear') },
@@ -393,6 +396,7 @@ function usbPhone() {
     transport,
     isAttached: () => attached,
     setAttached: (value: boolean) => void (attached = value),
+    setOffersAdb: (value: boolean) => void (offersAdb = value),
   };
 }
 
@@ -444,6 +448,28 @@ describe('a phone held by another Windows program', () => {
     await clock.advance(10_000);
     expect(states()).toEqual(['waiting for phone', 'ready']);
     expect(host.starts()).toBe(attempts + 1);
+  });
+});
+
+describe('a phone that offers no ADB interface', () => {
+  it('waits, saying USB debugging may be off, uses no restart, and is ready once it is on', async () => {
+    const { transport, isAttached, setOffersAdb } = usbPhone();
+    setOffersAdb(false);
+    startThroughTransport(transport);
+    await start({ kind: 'usb', serial: '0A1B2C3D4E5F' }, transport);
+    expect(states()).toEqual(['waiting for phone']);
+    expect(reports[0]).toContain('USB debugging may be off');
+    expect(reports[0]).toContain('Turn on USB debugging in Developer options');
+    expect(isAttached()).toBe(false);
+
+    await clock.advance(5 * MINUTE);
+    expect(states()).toEqual(['waiting for phone']);
+    expect(reports.join('\n')).not.toContain('service failed');
+    expect(reports.join('\n')).not.toContain('service stopped');
+
+    setOffersAdb(true);
+    await clock.advance(10_000);
+    expect(states()).toEqual(['waiting for phone', 'ready']);
   });
 });
 

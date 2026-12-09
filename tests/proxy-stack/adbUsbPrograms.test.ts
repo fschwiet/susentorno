@@ -66,7 +66,13 @@ describe('usbDevices.mjs in the image', () => {
     const result = await run('usbDevices.mjs', [FAKE_ROOT], fakeKernel());
     expect(result.exitCode).toBe(0);
     expect(JSON.parse(result.stdout)).toEqual([
-      { serial: 'SIMPHONE0001', vendorId: '18d1', productId: '4ee7', node: '/dev/bus/usb/001/002' },
+      {
+        serial: 'SIMPHONE0001',
+        vendorId: '18d1',
+        productId: '4ee7',
+        node: '/dev/bus/usb/001/002',
+        hasAdbInterface: false,
+      },
     ]);
   });
 

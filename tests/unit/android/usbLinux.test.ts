@@ -26,15 +26,32 @@ describe('listing the USB devices the Linux side sees', () => {
     vendorId: '18d1',
     productId: '4ee7',
     node: '/dev/bus/usb/001/002',
+    hasAdbInterface: true,
     ...fields,
   });
 
-  it('returns each device with its serial and current node', async () => {
-    const { docker } = fakeDocker(ok(JSON.stringify([device({}), device({ serial: null })])));
+  it('returns each device with its serial, current node and whether it offers ADB', async () => {
+    const { docker } = fakeDocker(
+      ok(JSON.stringify([device({}), device({ serial: null, hasAdbInterface: false })])),
+    );
     expect(await createUsbLinuxSide(docker).listDevices()).toEqual([
-      { serial: 'SIMPHONE0001', node: '/dev/bus/usb/001/002' },
-      { serial: null, node: '/dev/bus/usb/001/002' },
+      { serial: 'SIMPHONE0001', node: '/dev/bus/usb/001/002', hasAdbInterface: true },
+      { serial: null, node: '/dev/bus/usb/001/002', hasAdbInterface: false },
     ]);
+  });
+
+  it('counts only a true flag as an ADB interface', async () => {
+    const { docker } = fakeDocker(
+      ok(
+        JSON.stringify([
+          device({ hasAdbInterface: 'yes' }),
+          device({ hasAdbInterface: 1 }),
+          device({ hasAdbInterface: undefined }),
+        ]),
+      ),
+    );
+    const listed = await createUsbLinuxSide(docker).listDevices();
+    expect(listed.map((entry) => entry.hasAdbInterface)).toEqual([false, false, false]);
   });
 
   it('treats a serial it could not safely carry as no serial, and drops a node it cannot grant', async () => {
@@ -48,8 +65,8 @@ describe('listing the USB devices the Linux side sees', () => {
       ),
     );
     expect(await createUsbLinuxSide(docker).listDevices()).toEqual([
-      { serial: null, node: '/dev/bus/usb/001/002' },
-      { serial: null, node: '/dev/bus/usb/001/002' },
+      { serial: null, node: '/dev/bus/usb/001/002', hasAdbInterface: true },
+      { serial: null, node: '/dev/bus/usb/001/002', hasAdbInterface: true },
     ]);
   });
 
