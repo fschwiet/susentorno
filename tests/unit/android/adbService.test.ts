@@ -534,9 +534,9 @@ describe('a failed attach that is not a held phone', () => {
     for (const line of reports) {
       expect(line.length).toBeLessThanOrEqual(500);
     }
-    expect(reports[0]).toMatch(/No action is needed yet\. .*\.$/);
+    expect(reports[0]).toMatch(/No action is needed yet\.$/);
     expect(reports[1]).toMatch(
-      /failing component: attaching the phone\..*restart run-hosting with --android\. The proxy stack is not affected\.$/,
+      /failing component: attaching the phone\..*restart run-hosting with --android\.$/,
     );
     expect(reports[0]).toContain('failure 0');
   });

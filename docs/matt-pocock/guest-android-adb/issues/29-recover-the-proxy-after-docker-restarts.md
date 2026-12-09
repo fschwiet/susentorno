@@ -6,14 +6,14 @@
 
 **Category:** bug
 
-**Status:** ready-for-agent
+**Status:** ready-for-review
 
 Found while doing [ticket 22](22-check-the-usb-assumptions-on-the-physical-host.md), but not specific to Android. After `docker desktop restart`, and after `docker desktop stop`, `wsl --shutdown`, `docker desktop start`, the Envoy container stayed `Exited (0)` despite `restart: unless-stopped`. Hosting logged nothing about it, and its ADB message said `The proxy stack is not affected`. Guest web access was not tried.
 
 - [x] The loss is reproduced without `--android`, through the gateway (see the comments below).
 - [ ] Recovery is checked from a guest across a real Docker Desktop restart, with and without `--android` (done by the maintainer in [ticket 23](23-accept-the-feature-on-the-physical-host.md), not by the agent).
-- [ ] Hosting reports the loss and restores the proxy, or exits with an error if it cannot.
-- [ ] The ADB messages make no claim about the proxy.
+- [x] Hosting reports the loss and restores the proxy, or exits with an error if it cannot.
+- [x] The ADB messages make no claim about the proxy.
 
 ## Comments
 
@@ -68,15 +68,15 @@ The ADB service's `service failed, retrying` and `service stopped` messages alwa
 
 **Acceptance criteria:**
 
-- [ ] With the real proxy stack, stopping the active container with `docker stop` makes hosting report the loss once. Without any other change, a request through the gateway then succeeds, its access-log line is printed, and hosting reports recovery.
-- [ ] A single failed check does not cause a swap or a message.
-- [ ] Failed attempts are retried, and recovery succeeds once Docker works again within the limit.
-- [ ] If recovery keeps failing, or a Docker command never returns, hosting exits nonzero after 5 minutes with a message that names the proxy. Tests use a fake clock or a shorter limit.
-- [ ] A credential or policy change during the outage is in effect after recovery.
-- [ ] An ordinary swap and a shutdown report no loss, and Ctrl-C during recovery exits promptly with code 0.
-- [ ] Neither ADB message mentions the proxy stack, and the operator guide matches.
-- [ ] ADR 0008 records that a lost proxy is restored for up to 5 minutes before it is fatal.
-- [ ] Tests are placed according to the test tier guide, and the affected tiers pass.
+- [x] With the real proxy stack, stopping the active container with `docker stop` makes hosting report the loss once. Without any other change, a request through the gateway then succeeds, its access-log line is printed, and hosting reports recovery.
+- [x] A single failed check does not cause a swap or a message.
+- [x] Failed attempts are retried, and recovery succeeds once Docker works again within the limit.
+- [x] If recovery keeps failing, or a Docker command never returns, hosting exits nonzero after 5 minutes with a message that names the proxy. Tests use a fake clock or a shorter limit.
+- [x] A credential or policy change during the outage is in effect after recovery.
+- [x] An ordinary swap and a shutdown report no loss, and Ctrl-C during recovery exits promptly with code 0.
+- [x] Neither ADB message mentions the proxy stack, and the operator guide matches.
+- [x] ADR 0008 records that a lost proxy is restored for up to 5 minutes before it is fatal.
+- [x] Tests are placed according to the test tier guide, and the affected tiers pass.
 
 **Out of scope:**
 

@@ -8,7 +8,8 @@ export interface LogStreamHandle {
 
 /**
  * Follow the proxy container's log via `docker compose logs --follow` and feed
- * every raw line to onLine. run-hosting starts a fresh follow right after each
+ * every raw line to onLine. `onEnd` runs when the follow has ended for any reason,
+ * including stop(), before stop() resolves. run-hosting starts a fresh follow right after each
  * force-recreate — a follow attached to the previous container dies with it —
  * so no --tail/--since handling is needed: a fresh container's history is
  * empty and the follow sees every line from its birth.
@@ -17,6 +18,7 @@ export function startLogStream(
   serviceName: string,
   composeDir: string,
   onLine: (raw: string) => void,
+  onEnd?: () => void,
 ): LogStreamHandle {
   const child = execa('docker', ['compose', 'logs', '--follow', serviceName], {
     cwd: composeDir,
@@ -31,7 +33,7 @@ export function startLogStream(
 
   // Swallow the rejection produced by killing the child (or docker exiting
   // non-zero); stop() awaits this so the pipe is fully closed before returning.
-  const finished = child.catch(() => {});
+  const finished = child.catch(() => {}).then(() => onEnd?.());
 
   return {
     stop: async () => {

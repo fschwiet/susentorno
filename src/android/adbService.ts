@@ -42,9 +42,8 @@ const NEXT_ACTION: Record<AdbServiceState, string> = {
   'awaiting authorization': 'Unlock it and approve the ADB key',
   ready:
     'Guests on this Internal switch can use it. To end access, disconnect it or stop run-hosting',
-  'service failed, retrying': 'No action is needed yet. The proxy stack is not affected',
-  'service stopped':
-    'Fix this, then restart run-hosting with --android. The proxy stack is not affected',
+  'service failed, retrying': 'No action is needed yet',
+  'service stopped': 'Fix this, then restart run-hosting with --android',
 };
 
 export interface AdbServiceOptions {

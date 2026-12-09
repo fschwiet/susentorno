@@ -35,7 +35,7 @@ import { ADB_SSH_PORT } from '../hostNetwork/adbFirewallRule';
 import { startDhcpServer } from '../runHosting/dhcpServer';
 import { allocateColorPorts } from '../runHosting/allocateColorPorts';
 import { bringUpColor, stopColor } from '../runHosting/colorContainer';
-import { waitColorReady } from '../runHosting/waitColorReady';
+import { adminReadyOnce, waitColorReady } from '../runHosting/waitColorReady';
 import { isColorRunning } from '../runHosting/isColorRunning';
 import type { Color, ColorPorts } from '../runHosting/types';
 import {
@@ -514,6 +514,7 @@ export function registerRunHosting(program: Command): void {
             waitColorReady(ports.adminPort, timeoutMs, signal, () =>
               isColorRunning(color, paths.proxy),
             ),
+          isColorServing: (_color: Color, ports: ColorPorts) => adminReadyOnce(ports.adminPort),
           setActiveBackend: (ports: ColorPorts) =>
             gateway.setTarget({ httpsPort: ports.httpsPort, httpPort: ports.httpPort }),
           beginColorDrain: (ports: ColorPorts) => beginColorDrain(ports.adminPort),
@@ -525,8 +526,8 @@ export function registerRunHosting(program: Command): void {
             ),
           stopColor: (color: Color) => stopColor(color, paths.proxy),
           watch: watchFile,
-          startLogStream: (color: Color, onLine) => {
-            logHandles.set(color, startLogStream(`envoy_${color}`, paths.proxy, onLine));
+          startLogStream: (color: Color, onLine, onEnd) => {
+            logHandles.set(color, startLogStream(`envoy_${color}`, paths.proxy, onLine, onEnd));
           },
           stopLogStream: async (color: Color) => {
             const handle = logHandles.get(color);

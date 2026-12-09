@@ -68,11 +68,13 @@ interface Harness {
   fireSigint: () => void;
   fireSigterm: () => void;
   feedLogLine: (raw: string) => void;
+  endLogStream: () => void;
   mocks: {
     writeSecret: ReturnType<typeof vi.fn<(creds: Credentials, path: string) => void>>;
     allocatePorts: ReturnType<typeof vi.fn>;
     bringUpColor: ReturnType<typeof vi.fn>;
     waitColorReady: ReturnType<typeof vi.fn>;
+    isColorServing: ReturnType<typeof vi.fn>;
     setActiveBackend: ReturnType<typeof vi.fn>;
     beginColorDrain: ReturnType<typeof vi.fn>;
     drainBackend: ReturnType<typeof vi.fn>;
@@ -103,6 +105,7 @@ function makeHarness(
   let sigintCb: (() => void) | null = null;
   let sigtermCb: (() => void) | null = null;
   let onLine: ((raw: string) => void) | null = null;
+  let onEnd: (() => void) | null = null;
   const watchClose = vi.fn();
 
   let portSeq = 0;
@@ -116,6 +119,7 @@ function makeHarness(
     allocatePorts: vi.fn(async () => nextPorts()),
     bringUpColor: vi.fn().mockResolvedValue(undefined),
     waitColorReady: vi.fn().mockResolvedValue({ ready: true }),
+    isColorServing: vi.fn().mockResolvedValue(true),
     setActiveBackend: vi.fn(),
     beginColorDrain: vi.fn().mockResolvedValue(true),
     drainBackend: vi.fn().mockResolvedValue(undefined),
@@ -123,8 +127,9 @@ function makeHarness(
     nudgeRefresh: vi.fn(async () => ({ ok: true, stderr: '' })),
     buildConfig: vi.fn(),
     ensureLeaf: vi.fn().mockReturnValue('reused leaf for 1 host(s)'),
-    startLogStream: vi.fn((_color: string, cb: (raw: string) => void) => {
+    startLogStream: vi.fn((_color: string, cb: (raw: string) => void, end?: () => void) => {
       onLine = cb;
+      onEnd = end ?? null;
     }),
     stopLogStream: vi.fn().mockResolvedValue(undefined),
     watchClose,
@@ -157,6 +162,7 @@ function makeHarness(
     allocatePorts: mocks.allocatePorts,
     bringUpColor: mocks.bringUpColor,
     waitColorReady: mocks.waitColorReady,
+    isColorServing: mocks.isColorServing,
     setActiveBackend: mocks.setActiveBackend,
     beginColorDrain: mocks.beginColorDrain,
     drainBackend: mocks.drainBackend,
@@ -197,6 +203,7 @@ function makeHarness(
     fireSigint: () => sigintCb?.(),
     fireSigterm: () => sigtermCb?.(),
     feedLogLine: (raw) => onLine?.(raw),
+    endLogStream: () => onEnd?.(),
     mocks,
   };
 }
@@ -1107,5 +1114,206 @@ describe('proxy stack supervision', () => {
       await expect(exit).resolves.toBe(1);
       expect(h.mocks.bringUpColor).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('proxy loss recovery', () => {
+  const CHECK_MS = 5_000;
+  const LIMIT_MS = 5 * MIN;
+  const lossConfig = (h: Harness): RunHostingConfig => ({
+    ...baseConfig([h.channelConfig]),
+    healthCheckIntervalMs: CHECK_MS,
+    recoveryLimitMs: LIMIT_MS,
+    recoveryRetryMs: 1_000,
+  });
+  const servingColors = (h: Harness, serving: (color: Color) => boolean): void => {
+    h.mocks.isColorServing.mockImplementation(async (color: Color) => serving(color));
+  };
+  const messages = (h: Harness, fn: 'log' | 'error'): string[] =>
+    h.mocks[fn].mock.calls.map((c) => String(c[0]));
+  const count = (list: string[], text: string): number =>
+    list.filter((m) => m.includes(text)).length;
+
+  it('reports the loss once, restores onto the other color, and reports recovery', async () => {
+    const h = makeHarness({ accessToken: 'A', expiresAt: 60 * MIN });
+    void runHostingLoop(lossConfig(h), h.deps);
+    await flush();
+    servingColors(h, (color) => color !== 'blue');
+    h.mocks.bringUpColor.mockClear();
+    h.mocks.setActiveBackend.mockClear();
+    h.mocks.startLogStream.mockClear();
+
+    await vi.advanceTimersByTimeAsync(CHECK_MS * 4);
+    await flush();
+
+    const logs = messages(h, 'log');
+    expect(count(logs, 'the proxy is down')).toBe(1);
+    expect(logs.find((m) => m.includes('the proxy is down'))).toContain('no web access');
+    expect(h.mocks.bringUpColor).toHaveBeenCalledTimes(1);
+    expect(h.mocks.bringUpColor.mock.calls[0][0]).toBe('green');
+    expect(h.mocks.setActiveBackend).toHaveBeenCalledTimes(1);
+    expect(h.mocks.startLogStream.mock.calls.map((c) => c[0])).toEqual(['green']);
+    expect(count(logs, 'the proxy is back')).toBe(1);
+    expect(messages(h, 'error').join('\n')).not.toContain('keeping the current proxy');
+    expect(messages(h, 'error').join('\n')).not.toContain('did not confirm draining');
+  });
+
+  it('does not treat one failed check as a loss', async () => {
+    const h = makeHarness({ accessToken: 'A', expiresAt: 60 * MIN });
+    void runHostingLoop(lossConfig(h), h.deps);
+    await flush();
+    h.mocks.isColorServing.mockResolvedValueOnce(false);
+    h.mocks.bringUpColor.mockClear();
+
+    await vi.advanceTimersByTimeAsync(CHECK_MS * 10);
+
+    expect(h.mocks.bringUpColor).not.toHaveBeenCalled();
+    expect(count(messages(h, 'log'), 'the proxy is down')).toBe(0);
+  });
+
+  it('retries failed attempts without repeating the report, then recovers', async () => {
+    const h = makeHarness({ accessToken: 'A', expiresAt: 60 * MIN });
+    void runHostingLoop(lossConfig(h), h.deps);
+    await flush();
+    servingColors(h, (color) => color !== 'blue');
+    h.mocks.bringUpColor.mockRejectedValueOnce(new Error('docker is not running'));
+    h.mocks.bringUpColor.mockRejectedValueOnce(new Error('docker is not running'));
+    h.mocks.bringUpColor.mockClear();
+
+    await vi.advanceTimersByTimeAsync(CHECK_MS * 4);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await flush();
+
+    expect(h.mocks.bringUpColor.mock.calls.length).toBeGreaterThanOrEqual(3);
+    const logs = messages(h, 'log');
+    expect(count(logs, 'the proxy is down')).toBe(1);
+    expect(count(logs, 'the proxy is back')).toBe(1);
+  });
+
+  it('exits 1 naming the proxy after 5 minutes of failed recovery', async () => {
+    const h = makeHarness({ accessToken: 'A', expiresAt: 60 * MIN });
+    const exit = runHostingLoop(lossConfig(h), h.deps);
+    await flush();
+    servingColors(h, (color) => color !== 'blue');
+    h.mocks.bringUpColor.mockRejectedValue(new Error('docker is not running'));
+
+    await vi.advanceTimersByTimeAsync(CHECK_MS * 4);
+    await vi.advanceTimersByTimeAsync(LIMIT_MS + 10_000);
+    await flush();
+
+    await expect(exit).resolves.toBe(1);
+    const errors = messages(h, 'error').join('\n');
+    expect(errors).toContain('proxy');
+    expect(errors).toContain('docker is not running');
+  });
+
+  it('exits 1 after 5 minutes even if a docker command never returns', async () => {
+    const h = makeHarness({ accessToken: 'A', expiresAt: 60 * MIN });
+    const exit = runHostingLoop(lossConfig(h), h.deps);
+    await flush();
+    servingColors(h, (color) => color !== 'blue');
+    h.mocks.bringUpColor.mockImplementation(() => new Promise<void>(() => {}));
+
+    await vi.advanceTimersByTimeAsync(CHECK_MS * 4);
+    await vi.advanceTimersByTimeAsync(LIMIT_MS + 10_000);
+    await flush();
+
+    await expect(exit).resolves.toBe(1);
+    expect(messages(h, 'error').join('\n')).toContain('proxy');
+  });
+
+  it('gives a later, separate loss a new 5 minutes', async () => {
+    const h = makeHarness({ accessToken: 'A', expiresAt: 60 * MIN });
+    const exit = runHostingLoop(lossConfig(h), h.deps);
+    let settled = false;
+    void exit.then(() => (settled = true));
+    await flush();
+    servingColors(h, (color) => color !== 'blue');
+    await vi.advanceTimersByTimeAsync(CHECK_MS * 4);
+    await flush();
+    await vi.advanceTimersByTimeAsync(LIMIT_MS - 30_000);
+    servingColors(h, (color) => color !== 'green');
+    await vi.advanceTimersByTimeAsync(CHECK_MS * 4);
+    await flush();
+
+    expect(settled).toBe(false);
+    expect(count(messages(h, 'log'), 'the proxy is down')).toBe(2);
+    expect(count(messages(h, 'log'), 'the proxy is back')).toBe(2);
+  });
+
+  it('applies a credential change that arrives during the outage', async () => {
+    const h = makeHarness({ accessToken: 'A', expiresAt: 60 * MIN });
+    void runHostingLoop(lossConfig(h), h.deps);
+    await flush();
+    servingColors(h, (color) => color !== 'blue');
+    let release!: () => void;
+    h.mocks.bringUpColor.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (release = resolve)),
+    );
+    h.mocks.writeSecret.mockClear();
+    await vi.advanceTimersByTimeAsync(CHECK_MS * 4);
+
+    h.creds.value = { accessToken: 'B', expiresAt: 60 * MIN };
+    h.fireCredentials();
+    release();
+    await vi.advanceTimersByTimeAsync(10_000);
+    await flush();
+
+    expect(h.mocks.writeSecret).toHaveBeenCalledWith(
+      { accessToken: 'B', expiresAt: 60 * MIN },
+      '/fake/sds-secret.yaml',
+    );
+    const lastBringUp = h.mocks.bringUpColor.mock.invocationCallOrder.at(-1)!;
+    const lastWrite = h.mocks.writeSecret.mock.invocationCallOrder.at(-1)!;
+    expect(lastWrite).toBeLessThan(lastBringUp);
+    expect(count(messages(h, 'log'), 'the proxy is back')).toBe(1);
+  });
+
+  it('reports no loss for an ordinary swap or for shutdown', async () => {
+    const h = makeHarness({ accessToken: 'A', expiresAt: 60 * MIN });
+    const exit = runHostingLoop(lossConfig(h), h.deps);
+    await flush();
+    servingColors(h, () => true);
+    h.creds.value = { accessToken: 'B', expiresAt: 60 * MIN };
+    h.fireCredentials();
+    await flush();
+    await vi.advanceTimersByTimeAsync(CHECK_MS * 5);
+    h.fireSigint();
+    await flush();
+    await vi.advanceTimersByTimeAsync(CHECK_MS * 5);
+
+    await expect(exit).resolves.toBe(0);
+    expect(count(messages(h, 'log'), 'the proxy is down')).toBe(0);
+  });
+
+  it('exits 0 promptly on Ctrl-C during recovery', async () => {
+    const h = makeHarness({ accessToken: 'A', expiresAt: 60 * MIN });
+    const exit = runHostingLoop(lossConfig(h), h.deps);
+    await flush();
+    servingColors(h, (color) => color !== 'blue');
+    h.mocks.bringUpColor.mockImplementation(() => new Promise<void>(() => {}));
+    await vi.advanceTimersByTimeAsync(CHECK_MS * 4);
+
+    h.fireSigint();
+    await flush();
+
+    await expect(exit).resolves.toBe(0);
+  });
+
+  it('restores the access log when docker restarts the container by itself', async () => {
+    const h = makeHarness({ accessToken: 'A', expiresAt: 60 * MIN });
+    void runHostingLoop(lossConfig(h), h.deps);
+    await flush();
+    h.mocks.startLogStream.mockClear();
+    h.mocks.bringUpColor.mockClear();
+
+    h.endLogStream();
+    await vi.advanceTimersByTimeAsync(CHECK_MS * 2);
+    await flush();
+
+    expect(h.mocks.startLogStream.mock.calls.map((c) => c[0])).toEqual(['blue']);
+    expect(h.mocks.bringUpColor).not.toHaveBeenCalled();
+    h.feedLogLine(PASS_LINE);
+    expect(h.mocks.log).toHaveBeenCalledWith('12:00:00  ALLOW PASS  pypi.org:443');
   });
 });

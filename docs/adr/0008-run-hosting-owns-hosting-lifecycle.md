@@ -11,3 +11,4 @@
 - `run-hosting` must remain running for an isolated guest to obtain an address, resolve names, and reach permitted destinations.
 - Credential and policy changes use [[blue-green-container-swap-for-restarts]] through the stable gateway described by [[loopback-publish-with-node-forwarder]].
 - A fatal MCP-server or proxy-stack failure tears down the owned services together rather than leaving a silently degraded subset. The opt-in ADB service is the one exception: its faults after startup are reported and never end hosting ([[adb-through-a-dedicated-ssh-listener]]).
+- A proxy container that stops while `run-hosting` runs, for example when Docker restarts, is a loss, not a fatal error at once. Hosting reports it once and restores the proxy from the current policy and credentials, retrying while Docker is unavailable. Only if the proxy is not serving 5 minutes after the loss was detected does hosting exit nonzero through its normal fatal path.
