@@ -2,7 +2,7 @@
 
 **What to build:** Recorded evidence that an isolated Windows guest can use the assigned USB phone, and only that phone, on the supported Windows host. This is the last step before the feature is called supported.
 
-**Blocked by:** 16 (Test ADB isolation and lifecycle from a disposable guest), 21 (Write the operator guide), 22 (Check the USB assumptions on the physical host), and any rework tickets that 22 creates
+**Blocked by:** 16 (Test ADB isolation and lifecycle from a disposable guest), 21 (Write the operator guide), 22 (Check the USB assumptions on the physical host), and the rework tickets that 22 created: 24, 25, 26, 27, 28, 29, 30
 
 **Status:** ready-for-human
 
@@ -21,5 +21,6 @@ Follow the operator guide as written, and note anywhere it was wrong or unclear.
 - [ ] With a host `adb` server holding the phone, hosting reports `waiting for phone` and names the other program, and it is still waiting after 3 minutes. After `adb kill-server` on the host, it reaches `ready` with no restart ([ticket 25](25-report-a-held-phone-usefully.md)).
 - [ ] If any attachment closes at once during these checks (most likely after a phone reboot or turning USB debugging on), hosting reports it as `waiting for phone`, saying the attachment closed, not `phone unverified`. Record the line, or record that none was seen ([ticket 26](26-handle-an-attachment-that-closes-at-once.md)).
 - [ ] With USB debugging turned off while hosting runs, hosting reports `waiting for phone`, saying USB debugging may be off, and `android-check` names the same cause. After turning it back on, hosting reaches `ready` with no host command ([ticket 27](27-say-that-usb-debugging-may-be-off.md)).
+- [ ] After Docker Desktop has stopped its engine for idleness (its backend log shows the engine stopped), `run-hosting --android` starts without refusing with `the ADB image ... is not built` ([ticket 30](30-find-an-image-that-inspect-misses.md)).
 - [ ] Optional: with a second phone plugged in, the guest still sees only the assigned one. Record it as skipped if not done.
 - [ ] The operator guide's "not verified on a physical host" notice is removed.
