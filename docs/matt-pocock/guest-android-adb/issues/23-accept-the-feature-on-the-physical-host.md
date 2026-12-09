@@ -15,5 +15,6 @@ Follow the operator guide as written, and note anywhere it was wrong or unclear.
 - [ ] After unplugging, access is lost. After replugging the same phone, it returns in the same run. Any action needed is recorded.
 - [ ] The same is true after a USB reset, tested separately.
 - [ ] Stopping hosting returns the phone to Windows, and a default restart exposes no ADB listener.
+- [ ] After a Windows reboot, `run-hosting --android` reaches `ready` without rerunning `android-setup`, and a guest still cannot reach TCP 3240 on the host. Record the WSL adapter's GUID, address, and subnet before and after ([ticket 24](24-keep-the-usbip-rule-valid-across-a-reboot.md)).
 - [ ] Optional: with a second phone plugged in, the guest still sees only the assigned one. Record it as skipped if not done.
 - [ ] The operator guide's "not verified on a physical host" notice is removed.
