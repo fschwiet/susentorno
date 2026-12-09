@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start whenever the host and phone are available)
 
-**Status:** ready-for-human
+**Status:** ready-for-review
 
 Record each result under `## Comments` with the Windows, `usbipd-win`, WSL, and Docker Desktop versions. Where a command's output was faked in tests, save the real output with serial numbers replaced.
 
@@ -13,8 +13,8 @@ Record each result under `## Comments` with the Windows, `usbipd-win`, WSL, and 
 - [x] 3. After the helper container sets the node's group and mode, a non-root container user can open it through that supplementary group. Record the node's original owner, group, and mode.
 - [x] 4. The Linux side shows the phone's USB serial, and it matches the one Windows shows.
 - [x] 5. With the `usbipd-win` firewall rule narrowed to the WSL path, attachment still works and a guest on the Internal switch cannot reach the USB/IP port.
-- [ ] The extra assumptions listed in tickets 18 and 19 are checked, if those tickets are done.
-- [ ] Each failure is written up as a new ticket. If 2 to 5 fail, reopen the decision in [ticket 03](03-choose-adb-server-and-device-transport.md) before changing the container's privileges or device access.
+- [x] The extra assumptions listed in tickets 18 and 19 are checked, if those tickets are done.
+- [x] Each failure is written up as a new ticket. If 2 to 5 fail, reopen the decision in [ticket 03](03-choose-adb-server-and-device-transport.md) before changing the container's privileges or device access.
 
 ## Comments
 
@@ -105,30 +105,107 @@ From a Windows guest at 192.168.67.119 on `susentorno-internal`, with `usbipd` l
 
 The phone sat locked and untouched from 18:55 to 19:06 under `run-hosting --android`: no USB disconnects, the same ADB container, still `ready`, and `android-check` passed. **Pass.**
 
-### Handoff: where to continue
+### After a Windows reboot (2026-12-08)
 
-**Done:** items 1 to 5; from tickets 18 and 19, the real serial and `usbipd state` shape, bind and rebind across a USB product change, unplug and replug, and the 11-minute idle check.
+Same versions as above, with `main` at `dba1504` built.
 
-**Still to check:**
+**Fail: the narrowed `usbipd` rule does not survive a Windows reboot.** `run-hosting --android` refused to start with `USB/IP is not confirmed to be limited to the WSL network`. The WSL adapter had the same name and address (`172.30.224.1`) but a new interface GUID, and the rule still held the old one, shown as a bare GUID. It fails closed. A hand `usbipd attach` through the stale rule exited 1 after 145 s:
 
-- [ ] A host `adb` server holds the phone: what `bind` and `attach` say, and whether the restart budget treats it too harshly.
-- [ ] Phone reboot or USB reset while hosting.
-- [ ] Docker Desktop and WSL restart while hosting: the watcher reports the loss; whether the WSL address changes and makes the narrowed rule stale.
-- [ ] `usbipd state` and `attach` work from a non-elevated terminal.
-- [ ] Reinstalling or upgrading `usbipd-win` widens the rule again and hosting refuses to start.
-- [ ] After a killed `run-hosting`, the next start detaches the recorded phone. An attachment record was left in place for this.
-- [ ] Exit codes and messages of a failing `attach` and `detach` with a real device.
+```text
+usbipd: info: Using WSL distribution 'Ubuntu' to attach; the device will be available in all WSL 2 distributions.
+usbipd: info: Loading vhci_hcd module.
+usbipd: info: Detected networking mode 'nat'.
+usbipd: info: Using IP address 172.30.224.1 to reach the host.
+usbipd: warning: A firewall appears to be blocking the connection; ensure TCP port 3240 is allowed.
+WSL usbip: error: tcp connect
+usbipd: error: Failed to attach device with busid '1-1'.
+```
 
-Not applicable on this host: mirrored networking (refusal not run), several `vEthernet (WSL...)` adapters, and a USB filter driver warning.
+Rerunning `android-setup` repaired the rule and kept the keys. `Ubuntu` was running this time, and `usbipd` chose it over `docker-desktop`.
 
-**Then:** write a new ticket for each item under "To follow up" above (they are not yet written), and tick the last two boxes.
+### Killed `run-hosting` (2026-12-08)
+
+The process tree was force-killed while `ready`. The phone stayed attached, and the record remained.
+
+- **With the ADB container left running:** the next start, without `--android`, detached the phone, removed the container and the record, and opened no ADB listener. **Pass.**
+- **With that container removed by hand first,** leaving only the record: the next start detached the phone and removed the record. **Pass.**
+
+The cleanup printed nothing about the phone.
+
+### Host `adb` server holding the phone (2026-12-08)
+
+The host server listed the phone as `unauthorized`, which was enough to hold it. `usbipd bind` on the already bound phone exited 0 with `Device with busid '1-1' was already shared.` A first-time `bind` with a holder was not tried. `usbipd attach` exited 1 after 6 s:
+
+```text
+usbipd: info: Using WSL distribution 'Ubuntu' to attach; the device will be available in all WSL 2 distributions.
+usbipd: info: Detected networking mode 'nat'.
+usbipd: info: Using IP address 172.30.224.1 to reach the host.
+WSL usbip: error: Attach Request for 1-1 failed - Device busy (exported)
+usbipd: warning: The device appears to be used by Windows; stop the software using the device, or bind the device using the '--force' option.
+usbipd: error: Failed to attach device with busid '1-1'.
+```
+
+`detach` of a phone that is not attached exits 0 (`Device with busid '1-1' was already not attached.`), and of an absent bus ID exits 1 (`There is no device with busid '1-9'.`). A failing detach of an attached phone was not produced.
+
+**To follow up.**
+
+- The hosting message cuts `usbipd` output at 200 characters, all of it `info` lines, so `Device busy` and the warning never appear.
+- The restart budget ran out about 2.5 minutes after start (6 failures), and the ADB service stopped until `run-hosting` is restarted. Closing the host `adb` server within that time was not tried.
+- The final message names the failing component as `starting the ADB container`, although the attach failed.
+- The stale rule after a reboot (above). `setup-android.md` or the product needs to handle it.
+
+### Phone reboot and USB reset while hosting (2026-12-08)
+
+- **Phone reboot: pass.** `waiting for phone` at 20:49:48, `ready` at 20:50:52 with no command, and `android-check` passed. In between, one attachment closed about 50 ms after it began and was reported as `phone unverified`; the next attempt held.
+- **USB reset: pass.** A `USBDEVFS_RESET` ioctl on the node, sent from `Ubuntu` as root, made the device disconnect. Hosting reported `waiting for phone` and was `ready` 11 s later with a new device number and container. `android-check` passed.
+
+**To follow up.** The attachment that closes at once has now been seen three times: after a detach, after turning USB debugging on, and after a phone reboot.
+
+### Docker Desktop and WSL restart while hosting (2026-12-08)
+
+- **`docker desktop restart`: ADB passes.** `service failed, retrying` (`lost track of the ADB container: unexpected EOF`), then `ready` about 16 s later. `android-check` passed.
+- **`docker desktop stop`, `wsl --shutdown`, `docker desktop start`: ADB passes.** The same message, then `ready` about 30 s after Docker returned. The phone was attached again.
+- **The WSL adapter kept its interface GUID and address** through both, so the narrowed rule stayed valid. Only the Windows reboot made it stale.
+
+**To follow up.** The proxy's Envoy container stayed exited after each restart. Hosting logged nothing about it, and its ADB message said `The proxy stack is not affected`. This is not specific to Android.
+
+### Non-elevated terminal (2026-12-08)
+
+From a PowerShell window that was not elevated, with the phone already bound: `usbipd state`, `attach --wsl --busid 1-1` and `detach --busid 1-1` all exited 0. **Pass.**
+
+### Reinstalling `usbipd-win` (2026-12-08)
+
+`winget uninstall`, then `winget install` of the same 5.3.0. An upgrade to a newer version was not tried.
+
+- Uninstalling removed the firewall rule. `run-hosting --android` then refused with `usbipd-win is not installed` and the install command.
+- Reinstalling restored the wide rule (any interface and address, remote `LocalSubnet`) and left the phone unbound. `run-hosting --android` refused with `USB/IP is not confirmed to be limited to the WSL network`. **Pass.**
+- `android-setup` bound the phone, narrowed the rule and kept the keys. Hosting reached `ready` and `android-check` passed.
+
+A first-time `bind` while the host `adb` server held the phone printed nothing and exited 0, so the holder only shows at `attach`.
+
+### Where things stand (2026-12-08)
+
+All items are checked, with these limits:
+
+- A failing `detach` of an attached phone was not produced.
+- An upgrade of `usbipd-win` was not tried, only a reinstall.
+- Not applicable on this host: mirrored networking (refusal not run), several `vEthernet (WSL...)` adapters, and a USB filter driver warning.
+
+Items 1 to 5 passed, so [ticket 03](03-choose-adb-server-and-device-transport.md) is not reopened. The stale rule after a reboot is a problem with keeping item 5's rule, not with device access or container privileges.
+
+Follow-up tickets:
+
+- [24: Keep the narrowed USB/IP rule valid across a Windows reboot](24-keep-the-usbip-rule-valid-across-a-reboot.md)
+- [25: Report a phone held by another program usefully](25-report-a-held-phone-usefully.md)
+- [26: Handle an attachment that closes at once](26-handle-an-attachment-that-closes-at-once.md)
+- [27: Say that USB debugging may be off](27-say-that-usb-debugging-may-be-off.md)
+- [28: Keep USB tethering from giving the host a network adapter](28-keep-usb-tethering-off-the-host.md)
+- [29: Recover the proxy container after Docker restarts](29-recover-the-proxy-after-docker-restarts.md)
+- [30: Find an ADB image that `docker image inspect` misses](30-find-an-image-that-inspect-misses.md)
 
 **State left on the host:**
 
-- Test environment: `C:\code\temp\adb-check`, with this phone assigned on the default host network. It has a fake GitHub token, and copies of the host's Claude and Codex credentials. `C:\my-susentorno` was not used.
-- Nothing is running: no hosting, no containers, `sus-entorno` off. The phone is detached, still bound in `usbipd`. The narrowed `usbipd` rule and the ADB firewall rule are in place.
-- `usbipd-win` is installed, `.wslconfig` is deleted, and `dist` was rebuilt on branch `update-dependencies`.
+- Test environment: `C:\code\temp\adb-check`, with this phone assigned on the default host network. It has a fake GitHub token, copies of the host's Claude and Codex credentials, and run logs that contain the phone's serial.
+- No hosting, containers or host `adb` server are running. Docker Desktop and WSL are running. The phone is detached and bound. `usbipd-win` 5.3.0 is reinstalled, and its rule is narrowed again.
 
-**To resume:** take the phone offline, start Docker Desktop, then from `C:\code\temp\adb-check` run `susentorno run-hosting --android` in a terminal and stop it with Ctrl-C. Check "Default USB configuration" is "Charging phone only" first. If Docker or WSL restarted and hosting says USB/IP is not limited to the WSL network, rerun `susentorno android-setup`.
-
-**When finished:** unplug the phone, stop hosting, run `susentorno android-setup --clear` from the test environment (elevated), and delete `C:\code\temp\adb-check`.
+**Cleanup, when the environment is no longer needed:** unplug the phone, stop hosting, run `susentorno android-setup --clear` from the test environment (elevated), and delete `C:\code\temp\adb-check`.
