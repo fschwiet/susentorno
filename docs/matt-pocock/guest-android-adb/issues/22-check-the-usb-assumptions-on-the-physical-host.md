@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start whenever the host and phone are available)
 
-**Status:** ready-for-review
+**Status:** resolved
 
 Record each result under `## Comments` with the Windows, `usbipd-win`, WSL, and Docker Desktop versions. Where a command's output was faked in tests, save the real output with serial numbers replaced.
 
