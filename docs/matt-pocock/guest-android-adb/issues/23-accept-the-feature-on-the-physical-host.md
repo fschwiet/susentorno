@@ -9,7 +9,7 @@
 Follow the operator guide as written, and note anywhere it was wrong or unclear. Record host and guest evidence separately under `## Comments`. Both are required.
 
 - [x] The phone model, Android version, and actual approval steps are recorded.
-- [ ] Host: `android-check` reports `PASS`.
+- [x] Host: `android-check` reports `PASS`.
 - [ ] Guest: discovery shows exactly the assigned phone, and a shell `echo` answers.
 - [ ] The guest probe still works after the phone has been locked and idle for 10 minutes with its usual settings.
 - [ ] After unplugging, access is lost. After replugging the same phone, it returns in the same run. Any action needed is recorded.
@@ -39,3 +39,18 @@ run-hosting: USB/IP is not confirmed to be limited to the WSL network (the firew
 Warning didn't clearly refer to the phone (unlock it vs unlock the phone). The approval dialog didn't initially appear, I suppose it won't appear until adb is used. android-check correctly indicates adb authorization is still needed
 
 > run-hosting: ADB awaiting authorization (USB phone R8YL11ABCDL). Unlock it and approve the ADB key.
+
+UPDATE: After getting to step 8 in setup-android.md the device was listed as unauthorized and I returned to step 6. I think the phone's USB mode was debugging mode. I tried switching it to another mode (either charging only or share files) and at that point finally got the authorization dialog. Below is the run-hosting output as I saw and confirmed the adb authorization:
+
+<output>
+run-hosting: watching credentials, allow list, auth list, and block list; proxy is serving the current token (blue)
+[WhoopDeeDoo] ready in 4460ms
+run-hosting: ADB awaiting authorization (USB phone R8YL11ABCDL). Unlock it and approve the ADB key.
+18:04:05  BLOCK LIST  self.events.data.microsoft.com:443
+18:04:28  BLOCK TLS  sessions.bugsnag.com:443
+18:04:28  BLOCK TLS  notify.bugsnag.com:443
+18:04:29  BLOCK TLS  www.bing.com:443
+run-hosting: ADB waiting for phone (USB phone R8YL11ABCDL): the assigned serial is no longer attached. Reconnect it, and unlock it if needed. Access then returns by itself.
+run-hosting: ADB awaiting authorization (USB phone R8YL11ABCDL). Unlock it and approve the ADB key.
+run-hosting: ADB ready (USB phone R8YL11ABCDL). Guests on this Internal switch can use it. To end access, disconnect it or stop run-hosting.
+</output>
