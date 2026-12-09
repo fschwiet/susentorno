@@ -17,5 +17,6 @@ Follow the operator guide as written, and note anywhere it was wrong or unclear.
 - [ ] Stopping hosting returns the phone to Windows, and a default restart exposes no ADB listener.
 - [ ] After a Windows reboot, `run-hosting --android` reaches `ready` without rerunning `android-setup`, and a guest still cannot reach TCP 3240 on the host. Record the WSL adapter's GUID, address, and subnet before and after ([ticket 24](24-keep-the-usbip-rule-valid-across-a-reboot.md)).
 - [ ] With hosting started from a terminal that is not elevated, USB tethering is turned on from the guest's ADB shell. Windows loses the phone's network adapter and access returns with no host command. Record how long the adapter was up, and repeat with NCM if the phone supports it ([ticket 28](28-keep-usb-tethering-off-the-host.md)).
+- [ ] After `docker desktop restart` while hosting runs, hosting reports that the proxy is down and then back, and guest web access returns with no host command. Check with and without `--android` ([ticket 29](29-recover-the-proxy-after-docker-restarts.md)).
 - [ ] Optional: with a second phone plugged in, the guest still sees only the assigned one. Record it as skipped if not done.
 - [ ] The operator guide's "not verified on a physical host" notice is removed.
