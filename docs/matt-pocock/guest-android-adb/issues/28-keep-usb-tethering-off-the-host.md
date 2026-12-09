@@ -11,7 +11,7 @@
 Found in [ticket 22](22-check-the-usb-assumptions-on-the-physical-host.md). With USB tethering on, the phone returned under another USB product that was not bound, and Windows got a network adapter from it with a default route. A guest can run shell commands on the phone. Whether it can turn tethering on that way is not tested. One phone also had a default USB configuration that enabled tethering on unlock.
 
 - [x] Whether a guest's ADB shell can turn tethering on is tested, with the phone offline.
-- [x] If it can, the risk is decided on and recorded (accepted, see below).
+- [x] If it can, the risk is decided on and recorded (reduced, and the rest accepted, see below).
 - [ ] `setup-android.md` says to keep USB tethering off and to set "Default USB configuration" to "Charging phone only".
 
 ## Comments
@@ -27,47 +27,65 @@ Samsung SM-A075M, Android 17, in airplane mode with Wi-Fi off. Commands ran as t
 - **Changing the unlock default: works.** `svc usb setScreenUnlockedFunctions rndis` on the locked phone reset the USB connection, and the value was still `RNDIS` after hosting reconnected. It was cleared before the phone was unlocked, so tethering starting on unlock was not observed here.
 - **Not tested:** whether a program on the phone can reach a Windows service over this adapter, or keep running once ADB drops.
 
+### Attaching the tethering phone to WSL (2026-12-08)
+
+Same phone, with `usbipd-win` 5.3.0 and a temporary `usbipd policy add --effect Allow --operation AutoBind --busid 1-1`. The policy and the extra bind were removed afterwards.
+
+- With tethering turned on over ADB, the phone returned as `04e8:6864`, not bound, and Windows had the network adapter. `usbipd attach --wsl --busid 1-1` then exited 0 without a `bind`. The adapter was no longer up about 2.5 seconds after the attach began, and was gone at the next check. `usbipd` kept a bind for `04e8:6864`.
+- Within about 10 seconds of the attach the phone was back as `04e8:6860` with tethering off, and hosting returned to `ready`. Nobody touched the phone or cable. Hosting was also trying to attach the phone at that time, so which step reset it is unknown.
+- **Administrator rights: not settled.** The attach was started with `runas /trustlevel:0x20000`, but the check of that process's rights recorded nothing.
+- The WSL kernel is built without the RNDIS host driver, which fits ticket 22 seeing no network interface in Docker's VM while the phone was tethering and attached. It does have CDC Ethernet and NCM as modules. Tethering in those modes was not tried.
+
 ### Decision (2026-12-08)
 
-The maintainer accepts the risk. The operator's response is to unplug the phone. Blocking these adapters with Windows device-installation policy was not chosen, because it is host-wide and unresearched.
+The maintainer chose to have hosting take the phone back from Windows when it returns as another USB device, using a `usbipd` AutoBind policy for the phone's USB port. This shortens the exposure but does not remove it. The rest is accepted: Windows has the connection until hosting attaches the phone, and nothing attaches it after hosting stops. The operator unplugs the phone when a run ends.
+
+Not chosen: a forced bind, which covers only USB modes set up in advance, and Windows device-installation policy, which is host-wide and unresearched.
 
 What tethering adds is a network between the phone and Windows, which lets a program on the phone try to connect to the host. Windows Firewall blocks inbound connections by default on that adapter, as it does on the Internal switch. Existing allow rules that are not tied to an interface, such as one for a development server, can apply to both. So this is a second path to those services, not a way past a stricter limit on the Internal switch. It also adds a default route and DNS server that the host may use, and the unlock default can outlast the run and the guest.
 
 ## Agent Brief
 
 **Category:** bug
-**Summary:** Tell the operator that a guest can turn on USB tethering, and what to do about it.
+**Summary:** Let hosting attach the assigned phone under whatever USB product it returns as, so that tethering is taken away from Windows, and document what remains.
 
 **Current behavior:**
-The documentation covers the phone's own internet access but not tethering. When the phone returns as a USB device that is not bound, `run-hosting` and `android-check` tell the operator to run `android-setup`, which is the wrong first step if a guest or a phone setting turned tethering on.
+`android-setup` binds only the USB product the phone has at that moment. When a guest or a phone setting turns tethering on, the phone returns as another product that is not bound. Hosting does not attach it, Windows gets a network adapter from it, and hosting and `android-check` tell the operator to run `android-setup`. The documentation does not mention tethering.
+
+**Check this first:**
+With the AutoBind policy in place and the phone not bound, `usbipd attach` must work from a terminal that is confirmed not to be elevated. This needs the physical phone plugged in and the maintainer's go-ahead, but not tethering. Restore the bind afterwards. If it needs elevation, stop, record the result here, and set this ticket back to `needs-triage`. The fallback is to warn and document only.
 
 **Desired behavior:**
 
-- ADR 0034 records the accepted risk: a guest can turn tethering on, even on a locked, offline phone, which gives Windows a network adapter, default route and DNS server from the phone. It states the exposure as described under "Decision" above and does not claim more than was tested.
-- The operator guide says to keep USB tethering off and to set "Default USB configuration" to "Charging phone only". It says this prevents accidents but does not stop a guest, which can change both.
-- The guide says to unplug the phone if tethering comes on, to unplug it when a run ends, and to check that the default is still "Charging phone only" before using the phone again, with this or any other computer.
-- The guide says that if Windows asks about the phone's network, leave it as Public. Windows chose Public by itself in the test, and Private would usually allow more inbound connections.
-- The offline confirmation at opt-in briefly says that a guest can also turn on USB tethering, and to unplug the phone if that happens. What the operator confirms, and `--android-phone-offline`, do not change.
-- When the assigned phone is connected but not bound, `run-hosting` and `android-check` first say that USB tethering may be on and to unplug the phone or turn tethering off. They suggest `android-setup` only if the phone is still not shared after that. The guide's recovery table matches the new text.
+- `android-setup` for a USB phone ensures one AutoBind policy for the USB port the phone is on. Rerunning does not add duplicates, and after a move to another port it replaces the earlier one. `--clear`, or assigning a different device, removes it.
+- susentorno removes only a policy it created, never one the operator added, and not one that another saved assignment on this host still relies on, as far as it can tell. If it cannot remove one, it says so and gives the command.
+- While hosting, a connected phone with the assigned serial is attached whether or not its current product is bound. Every identity check stays: one Windows device with that serial before the attach, and the Linux serial after it. A device with another serial on that port is never attached.
+- If the attach is refused because the phone is neither bound nor covered by a policy, for example on another USB port, `run-hosting` says that USB tethering may be on, and to unplug the phone or turn tethering off, before it suggests `android-setup`. `android-check` gives the same advice for an unbound phone. This case waits for the phone as it does today and does not use up the restart budget.
+- `run-hosting` still needs no elevation and adds no policy itself.
+- ADR 0034 records that a guest can turn tethering on even on a locked, offline phone, how hosting responds, and what remains, as described under "Decision". It also records the policy's side effect: while it exists, other programs on the host can attach a device on that port to WSL without an elevated bind. The policy is kept by `usbipd`. It is an exception to the rule that bus IDs are only locators, and susentorno must not use it to identify the phone.
+- The operator guide says to keep USB tethering off, to set "Default USB configuration" to "Charging phone only", and that a guest can change both. It says to unplug the phone when a run ends, and to check that default before using the phone again with this or any other computer. It says to use the same USB port, or rerun `android-setup` after moving the phone, and to leave the phone's network as Public if Windows asks.
 
 **Key interfaces:**
 
-- The USB transport's `DeviceUnavailableError` for a located phone with no bind: its reason and `action`.
+- The `usbipd` module: reading, adding and removing policies, and telling "not shared" apart from other attach failures. Keep all knowledge of `usbipd-win` there.
+- The USB transport, which currently refuses a located phone that has no bind.
+- The `android-setup` assign, replace and clear paths, including what is undone when a step fails.
 - The `android-check` result for a phone that is neither attached nor bound.
-- The offline confirmation question asked by `run-hosting --android`.
 
 **Acceptance criteria:**
 
-- [ ] ADR 0034 and the operator guide contain the points above.
-- [ ] For an unbound phone, both commands mention tethering and unplugging before `android-setup`, and keep `--isolation-name` in the suggested command when one is used.
-- [ ] The opt-in question mentions tethering, and answering or bypassing it works as before.
-- [ ] Messages quoted in the guide match what the commands print.
+- [ ] The check without elevation is recorded here and passed.
+- [ ] Hosting attaches a phone that returns under an unbound product when the policy allows it, and reaches `ready` with no command from the operator.
+- [ ] A device with a different, missing or duplicated serial is still refused, with the policy in place.
+- [ ] The policy is added once, replaced after a port change, and removed by `--clear`. Policies susentorno did not create are left alone.
+- [ ] Without a usable policy, both commands mention tethering and unplugging before `android-setup`, and keep `--isolation-name` in the suggested command when one is used.
+- [ ] ADR 0034, the operator guide and its recovery table contain the points above, and quoted messages match what the commands print.
 - [ ] Tests are placed according to the test tier guide, and the affected tiers pass.
 
 **Out of scope:**
 
-- Detecting, preventing or turning off tethering, and changing settings on the phone.
-- Windows device-installation policy or new firewall rules.
-- Host services that existing firewall rules expose to the Internal switch.
-- Binding the phone's tethering USB product in advance.
-- Removing the operator guide's "not verified on a physical host" notice, which belongs to ticket 23.
+- Detecting tethering as such, turning it off, and changing settings on the phone.
+- `usbipd`'s auto-attach, which would skip the identity check.
+- Forced binds, Windows device-installation policy, and new firewall rules.
+- Protection after hosting stops.
+- The tethering check on the physical phone, which the maintainer does in ticket 23, and the operator guide's "not verified on a physical host" notice, which also belongs there.
