@@ -20,7 +20,7 @@ Found in [ticket 22](22-check-the-usb-assumptions-on-the-physical-host.md). `usb
 
 ### Verification (2026-12-08)
 
-Confirmed from the code on `main` at `0a1bfca`. The phone was not plugged in for a reproduction. After `usbipd attach` exits 0, the USB transport waits for a device with the assigned serial on the Linux side, checking 20 times at 500 ms intervals. If none appears, it throws `DeviceUnverifiedError` with "the phone was attached, but no device with the assigned serial appeared on the Linux side. The device Windows attached may not be the assigned phone". It detaches by serial and by bus ID, and the service tries again 3 s later. `phone unverified` does not use the restart budget, so the cost is about 13 s and a line that wrongly suggests another device.
+Confirmed from the code on `main` at `0a1bfca`, not reproduced. The closure cannot be produced on demand. After `usbipd attach` exits 0, the USB transport waits for a device with the assigned serial on the Linux side, checking 20 times at 500 ms intervals. If none appears, it throws `DeviceUnverifiedError` with "the phone was attached, but no device with the assigned serial appeared on the Linux side. The device Windows attached may not be the assigned phone". It detaches by serial and by bus ID, and the service tries again 3 s later. `phone unverified` does not use the restart budget, so the cost is about 13 s and a line that wrongly suggests another device.
 
 Ticket 22 recorded that a closed attachment leaves no `ClientIPAddress`, so Windows shows the phone as not attached. In a real mismatch, Windows still shows something attached. That difference tells the two cases apart.
 
