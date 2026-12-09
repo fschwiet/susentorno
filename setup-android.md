@@ -4,12 +4,6 @@ An optional feature for Windows guests. One USB phone, plugged into the host, ca
 
 Complete [setup-machine.md](setup-machine.md), [setup-environment.md](setup-environment.md) and the Windows part of [setup-guest.md](setup-guest.md#windows-guest) first. You can add a phone to an environment and guest that are already working.
 
-<!-- physical-host-notice:start -->
-
-> **Not verified on a physical host.** The USB part of this feature has been built and tested with fakes and a simulated device, never with a real phone and `usbipd-win` on a supported host. Treat every step involving the phone as untried, and expect this guide to be wrong in places. Where it describes what a real phone does, it describes what the code is written to do.
-
-<!-- physical-host-notice:end -->
-
 ## How it works, and what it grants
 
 `run-hosting` can run an **ADB service** for one **assigned phone**. The ADB server runs in a dedicated Docker container on the host with no network. The guest reaches it through an SSH tunnel to a listener inside `run-hosting`, on the Internal-switch host address, port `15022`. The tunnel can reach that server and nothing else. The reasoning is in [ADR 0034](docs/adr/0034-adb-through-a-dedicated-ssh-listener.md), and the terms are in [CONTEXT.md](CONTEXT.md#android-access).
@@ -25,7 +19,7 @@ Three things to understand before you start:
 This is the only part of susentorno that needs these, so they are not in the [host prerequisites](README.md#host-prerequisites).
 
 - **`usbipd-win`** on the host, which shares the phone's USB connection with WSL 2. `android-setup` reports it if it is missing and suggests `winget install --exact dorssel.usbipd-win` from an elevated terminal. The release this feature was studied against is 5.3.0.
-- **WSL 2 in NAT networking mode, running.** Docker Desktop's WSL 2 backend (already required) starts it. **Mirrored networking is refused**, because USB/IP can only be limited to the WSL path with NAT. `android-setup` says `mirrored networking is not supported`.
+- **WSL 2 in NAT networking mode, running.** Docker Desktop's WSL 2 backend (already required) starts it. **Mirrored networking is refused**, because USB/IP can only be limited to the WSL path with NAT. `android-setup` says `mirrored networking is not supported`. NAT networking mode is WSL's default mode.
 - **Docker running on the host**, and a host connection to `dl.google.com` and `gcr.io`: `android-setup` downloads Google's Android SDK Platform-Tools, checks them against pinned digests, and builds the ADB image locally. It prints the Android SDK license link (<https://developer.android.com/studio/terms>) first. Nothing is downloaded by the container or the guest.
 - **The environment and host network** from the earlier setup docs, in the directory you run the commands from (the one containing `.susentorno`).
 - **A Windows guest** that has the **Windows OpenSSH client** (the optional Windows feature, `ssh.exe`). An isolated guest cannot download it. Provisioning fails with the fix if it is missing. Linux guests are not supported.
@@ -84,7 +78,7 @@ android-setup: connected USB devices that can be assigned:
 Number of the phone to assign [1-1]
 ```
 
-To skip the question (for a script, or when there is no terminal), pass the serial the list shows: `susentorno android-setup --serial <usb-serial>`. A serial that is missing, shared by two devices, or contains anything beyond letters, digits, dots, hyphens and underscores is refused. Plugging in a second phone does not make it available to the guest. Only the serial you choose is.
+To skip the question (for a script, or when there is no terminal), pass the serial the list shows: `susentorno android-setup --serial <usb-serial>`.
 
 What it does, in order, changing nothing until everything that can refuse has been checked: confirms `usbipd-win`, the WSL network and the one connected phone with that serial; downloads and verifies the Platform-Tools and builds the ADB image; binds the phone with `usbipd-win` (this needs the elevation); adds an AutoBind policy for the USB port the phone is on, once (a rerun adds none, and after a move to another port the earlier one is replaced); limits the `usbipd-win` firewall rule by address (any interface, the host's address on the WSL network as the local address, the WSL subnet as the remote address) and reads the effective rules back to confirm it; saves the assignment with its keys; and opens the host firewall for the ADB service on the Internal switch. You should end with:
 

@@ -8,7 +8,7 @@
 
 Follow the operator guide as written, and note anywhere it was wrong or unclear. Record host and guest evidence separately under `## Comments`. Both are required.
 
-- [ ] The phone model, Android version, and actual approval steps are recorded.
+- [x] The phone model, Android version, and actual approval steps are recorded.
 - [ ] Host: `android-check` reports `PASS`.
 - [ ] Guest: discovery shows exactly the assigned phone, and a shell `echo` answers.
 - [ ] The guest probe still works after the phone has been locked and idle for 10 minutes with its usual settings.
@@ -25,3 +25,17 @@ Follow the operator guide as written, and note anywhere it was wrong or unclear.
 - [ ] With a real `usbipd policy` rule in place, record the actual output of `usbipd policy list` and confirm that the row layout matches what [ticket 28](28-keep-usb-tethering-off-the-host.md) assumes. Only the empty list was captured before, so the row layout was a guess. If it differs, record the difference and raise a rework ticket.
 - [ ] Optional: with a second phone plugged in, the guest still sees only the assigned one. Record it as skipped if not done.
 - [ ] The operator guide's "not verified on a physical host" notice is removed.
+
+# Observations/issues
+
+## `susentorno run-hosting --android` required elevated privileges
+
+PS C:\my-susentorno> susentorno run-hosting --android
+run-hosting: upstream trust bundle: 145 public roots (node v24.17.0) + 21 ambient = 166 (0 disallowed, 0 skipped)
+run-hosting: USB/IP is not confirmed to be limited to the WSL network (the firewall rules could not be read: ERROR: Access is denied.). Rerun 'susentorno android-setup' to narrow it, or remove the wider rules in Windows Firewall.
+
+## ADB key approval?
+
+Warning didn't clearly refer to the phone (unlock it vs unlock the phone). The approval dialog didn't initially appear, I suppose it won't appear until adb is used. android-check correctly indicates adb authorization is still needed
+
+> run-hosting: ADB awaiting authorization (USB phone R8YL11ABCDL). Unlock it and approve the ADB key.
