@@ -27,6 +27,7 @@ import {
   realUsbipdRun,
   UsbipdError,
   type Usbipd,
+  deniedReason,
 } from './usbipd';
 
 /** Why hosting will not start with ADB; the command prints the message as it is. */
@@ -182,8 +183,7 @@ async function createTransport(
     }
     if (exposure.state === 'denied') {
       throw new AdbOptInError(
-        `The USB/IP firewall rules could not be read because access was denied (${exposure.detail}). ` +
-          'Start run-hosting from an elevated (Administrator) terminal.',
+        `The ${deniedReason(exposure)}. Start run-hosting from an elevated (Administrator) terminal.`,
       );
     }
     if (exposure.state !== 'narrow') {

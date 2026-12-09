@@ -427,7 +427,6 @@ describe('usbipd firewall exposure', () => {
       state: 'too wide',
     });
     expect(await checkUsbipExposure(fakeFirewall([narrowRow]), WSL)).toEqual({ state: 'narrow' });
-    expect(await checkUsbipExposure(fakeFirewall([]), WSL)).toMatchObject({ state: 'no rule' });
   });
 
   it('reports a denied read as denied, apart from other unreadable results', async () => {

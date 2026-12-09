@@ -73,7 +73,7 @@ describe('setup-android.md matches the Android commands', () => {
     ['src/android/adbService.ts', '[1000, 5000, 15_000, 30_000, 60_000]'],
     ['src/android/adbOptIn.ts', '--android needs an assigned device, and none is saved for this host network.'],
     ['src/android/adbOptIn.ts', 'USB/IP is not confirmed to be limited to the WSL network'],
-    ['src/android/adbOptIn.ts', 'could not be read because access was denied'],
+    ['src/android/usbipd.ts', 'could not be read because access was denied'],
     ['src/android/adbOptIn.ts', 'Start run-hosting from an elevated (Administrator) terminal.'],
     ['src/android/adbOptIn.ts', 'to narrow it, or remove the wider rules in Windows Firewall.'],
     ['src/android/adbOptIn.ts', 'is offline, and there is no terminal to ask at. '],

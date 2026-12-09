@@ -193,7 +193,7 @@ describe('a USB assignment', () => {
     usbRows = [narrowRow];
   });
 
-  const optInUsb = (phoneOffline = true) =>
+  const optInUsb = (phoneOffline = true, usbipFirewallDenied = false) =>
     confirmAdbOptIn(
       {
         paths: envPaths(cwd),
@@ -205,10 +205,15 @@ describe('a USB assignment', () => {
       {
         // The ADB rule query and the USB/IP rule query are told apart by their policy store.
         exec: {
-          run: async (command) => ({
-            exitCode: 0,
-            stdout: JSON.stringify(command.includes('-PolicyStore ActiveStore') ? usbRows : rules),
-          }),
+          run: async (command) =>
+            usbipFirewallDenied && command.includes('-PolicyStore ActiveStore')
+              ? { exitCode: 1, stdout: 'ERROR: Access is denied.' }
+              : {
+                  exitCode: 0,
+                  stdout: JSON.stringify(
+                    command.includes('-PolicyStore ActiveStore') ? usbRows : rules,
+                  ),
+                },
         },
         ask: undefined,
         docker,
@@ -261,29 +266,7 @@ describe('a USB assignment', () => {
   );
 
   it('says it needs an elevated terminal when the firewall rules cannot be read, not that they are too wide', async () => {
-    const attempt = confirmAdbOptIn(
-      {
-        paths: envPaths(cwd),
-        isolationName: 'test',
-        network: { adapterAlias: 'vEthernet (susentorno-test-internal)', address: '192.168.67.1' },
-        homedir: 'C:\\Users\\me',
-        phoneOffline: true,
-      },
-      {
-        exec: {
-          run: async (command) =>
-            command.includes('-PolicyStore ActiveStore')
-              ? { exitCode: 1, stdout: 'ERROR: Access is denied.' }
-              : { exitCode: 0, stdout: JSON.stringify(rules) },
-        },
-        ask: undefined,
-        docker,
-        usb: createUsbipd((args) => host.run(args)),
-        interfaces: {
-          [WSL.adapterAlias]: [{ family: 'IPv4', address: WSL.address, netmask: '255.255.240.0' }],
-        } as never,
-      },
-    );
+    const attempt = optInUsb(true, true);
     await expect(attempt).rejects.toThrow(/access was denied.*elevated/s);
     await expect(attempt).rejects.not.toThrow(/not confirmed to be limited|android-setup/);
   });

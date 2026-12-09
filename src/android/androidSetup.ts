@@ -38,6 +38,7 @@ import {
   UsbipdMissingError,
   type Usbipd,
   type WslNetwork,
+  deniedReason,
 } from './usbipd';
 
 export interface AndroidSetupDeps {
@@ -203,8 +204,7 @@ async function assignUsbPhone(
     const exposure = await checkUsbipExposure(deps.exec, wsl);
     if (exposure.state === 'denied') {
       throw new AndroidAssignmentError(
-        `the USB/IP firewall rules could not be read because access was denied (${exposure.detail}). ` +
-          'Rerun from an elevated (Administrator) terminal.',
+        `the ${deniedReason(exposure)}. Rerun from an elevated (Administrator) terminal.`,
       );
     }
     if (exposure.state !== 'narrow') {

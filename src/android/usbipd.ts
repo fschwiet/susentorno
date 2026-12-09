@@ -709,6 +709,11 @@ interface RuleRow {
   service: string;
 }
 
+/** The shared reason for a `denied` exposure; each command adds its own remedy. */
+export function deniedReason(exposure: { detail: string }): string {
+  return `USB/IP firewall rules could not be read because access was denied (${exposure.detail})`;
+}
+
 /**
  * Reads the effective inbound rules that can admit TCP 3240 to usbipd.exe, in every
  * store including group policy, and confirms each is limited to the WSL network. Fails
@@ -724,7 +729,7 @@ export async function checkUsbipExposure(
   // expanded. A rule enumeration that matches nothing is an empty array, not an error.
   const result = await exec.run(
     `try { $ErrorActionPreference = 'Stop'; ` +
-      `$rows = @(Get-NetFirewallRule -PolicyStore ActiveStore | ForEach-Object { $rule = $_; ` +
+      `$rows = @(Get-NetFirewallRule -PolicyStore ActiveStore -Direction Inbound -Enabled True -Action Allow | ForEach-Object { $rule = $_; ` +
       `$rule | Get-NetFirewallPortFilter | Where-Object { ` +
       `$_.Protocol -in 'TCP','Any','6' -and @($_.LocalPort | Where-Object { $_ -eq 'Any' -or $_ -eq '${USBIP_PORT}' -or $_ -like '*-*' }).Count -gt 0 } | ` +
       `ForEach-Object { $port = $_; ` +
