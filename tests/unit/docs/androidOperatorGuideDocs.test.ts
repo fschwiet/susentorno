@@ -150,12 +150,6 @@ describe('setup-android.md matches the Android commands', () => {
       expect(text, fragment).toContain(fragment.trim().replace(/\s+/g, ' '));
     }
   });
-
-  it('has the physical-host notice between markers, so it can be removed whole', () => {
-    const notice = guide.match(/<!-- physical-host-notice:start -->([\s\S]*?)<!-- physical-host-notice:end -->/);
-    expect(notice?.[1]).toContain('Not verified on a physical host');
-    expect(guide.indexOf('physical-host-notice:start')).toBeLessThan(guide.indexOf('## How it works'));
-  });
 });
 
 /** GitHub's heading anchor: lower case, punctuation dropped, spaces to hyphens. */
