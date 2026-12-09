@@ -2,6 +2,7 @@ import type { Duplex } from 'node:stream';
 import type { AttachmentRecord } from './attachmentRecord';
 import { realClock, type Clock } from './clock';
 import {
+  DeviceAttachError,
   DeviceUnavailableError,
   DeviceUnverifiedError,
   type AcquiredDevice,
@@ -13,6 +14,7 @@ import {
   printable,
   requireSerial,
   sameSerial,
+  UsbipdAttachError,
   UsbipdDeviceAmbiguousError,
   UsbipdDeviceMissingError,
   UsbipdMissingError,
@@ -159,11 +161,29 @@ export function createUsbTransport({
           await usb.attach(located.busId);
           busId = located.busId;
         } catch (error) {
-          // Unplugged meanwhile is absence. Anything else is a fault.
-          if (await isStillConnected(usb, serial)) throw error;
-          throw new DeviceUnavailableError(`the phone was unplugged while it was being attached`, {
-            cause: error,
-          });
+          // Unplugged meanwhile is absence, and a phone another Windows program has open waits
+          // for that program. Anything else is a fault.
+          if (!(await isStillConnected(usb, serial))) {
+            throw new DeviceUnavailableError(
+              `the phone was unplugged while it was being attached`,
+              { cause: error },
+            );
+          }
+          if (error instanceof UsbipdAttachError) {
+            if (error.heldByWindows) {
+              throw new DeviceUnavailableError(
+                `the phone is in use by another Windows program: ${error.fact}`,
+                {
+                  cause: error,
+                  action:
+                    'Close that program (a host adb.exe server, for example with `adb kill-server`, ' +
+                    'Android Studio, or a phone manager). Access then returns by itself',
+                },
+              );
+            }
+            throw new DeviceAttachError(error.message, { cause: error });
+          }
+          throw error;
         }
         const node = await resolveNode(true);
         await linux.grantNode(node);

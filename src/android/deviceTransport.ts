@@ -55,3 +55,9 @@ export class DeviceUnavailableError extends Error {
 
 /** Something is connected, but it could not be shown to be the assigned device. */
 export class DeviceUnverifiedError extends DeviceUnavailableError {}
+
+/**
+ * The device is there but could not be attached for a reason that neither its absence nor
+ * another program holding it explains. It is a fault in the service, and names itself as one.
+ */
+export class DeviceAttachError extends Error {}

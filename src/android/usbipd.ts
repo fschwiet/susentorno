@@ -50,6 +50,21 @@ class UsbipdDeviceError extends UsbipdError {
   }
 }
 
+/**
+ * `usbipd attach` failed. `fact` is what it said, reduced to its error and warning lines
+ * (its `info` lines say nothing about why), and `message` adds what to try for the commands.
+ */
+export class UsbipdAttachError extends UsbipdError {
+  constructor(
+    readonly fact: string,
+    /** Another Windows program has the device open, so Windows will not give it up. */
+    readonly heldByWindows: boolean,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 /** No connected device has the assigned serial. Expected while the phone is unplugged. */
 export class UsbipdDeviceMissingError extends UsbipdDeviceError {}
 
@@ -300,10 +315,14 @@ export function createUsbipd(run: UsbipdRun) {
         throw new UsbipdError(`'${printable(busId, 40)}' is not a USB bus ID.`);
       const result = await call(['attach', '--wsl', '--busid', busId]);
       if (result.exitCode !== 0) {
-        throw new UsbipdError(
-          `usbipd could not attach bus ID ${busId} (exit ${result.exitCode}): ` +
-            `${printable((result.stderr + result.stdout).trim(), 200)}. If another Windows program ` +
-            'has the phone open (an adb.exe server, Android Studio, a phone manager), close it.',
+        const text = result.stderr + result.stdout;
+        const fact = attachFact(text);
+        throw new UsbipdAttachError(
+          fact,
+          HELD_BY_WINDOWS.test(text),
+          `usbipd could not attach bus ID ${busId} (exit ${result.exitCode}): ${fact}. ` +
+            'If another Windows program has the phone open (an adb.exe server, Android Studio, ' +
+            'a phone manager), close it.',
         );
       }
     },
@@ -393,6 +412,18 @@ export function requireSerial(serial: string): void {
 
 export function sameSerial(a: string | null, b: string | null): boolean {
   return a !== null && b !== null && a.toLowerCase() === b.toLowerCase();
+}
+
+/** usbipd's words when Windows has the device open (the exact text for `Device busy` is from a real run). */
+const HELD_BY_WINDOWS = /Device busy|appears to be used by Windows/i;
+
+/** The error and warning lines of an attach, each cleaned and cut; the whole output if there are none. */
+function attachFact(output: string): string {
+  const lines = output
+    .split(/\r?\n/)
+    .filter((line) => /\b(?:error|warning): /.test(line))
+    .map((line) => printable(line.trim(), 200));
+  return lines.length > 0 ? lines.join('; ') : printable(output.trim(), 200);
 }
 
 function warningLines(stderr: string): string[] {

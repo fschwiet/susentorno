@@ -6,7 +6,7 @@
 
 **Category:** bug
 
-**Status:** ready-for-agent
+**Status:** ready-for-review
 
 Found in [ticket 22](22-check-the-usb-assumptions-on-the-physical-host.md), with a host `adb` server holding the phone. The real output is recorded there.
 
@@ -14,8 +14,8 @@ Found in [ticket 22](22-check-the-usb-assumptions-on-the-physical-host.md), with
 - The restart budget ran out after about 2.5 minutes, and the ADB service stayed stopped until `run-hosting` was restarted.
 - The final message names the failing component `starting the ADB container`, although the attach failed.
 
-- [ ] The message shows `usbipd`'s warning and error lines.
-- [ ] The failing component is named correctly.
+- [x] The message shows `usbipd`'s warning and error lines.
+- [x] The failing component is named correctly.
 - [x] It is decided whether a held phone should use the restart budget or wait, as an absent phone does. Decided: it waits (see the brief below).
 - [ ] A held phone is checked on the physical host (done by the maintainer in [ticket 23](23-accept-the-feature-on-the-physical-host.md), not by the agent).
 
@@ -73,13 +73,13 @@ Hosting reports this as `service failed, retrying`, using the restart budget. It
 - The operator guide (`setup-android.md`, ADB troubleshooting table): add a row for the held-phone `waiting for phone` line, change the `usbipd could not attach` row so it no longer says a held phone shows up there, and update the description of `starting the ADB container` and the list of components. The docs tests that pin quoted product strings must keep passing.
 
 **Acceptance criteria:**
-- [ ] Unit: given the real held-phone output above from a fake `usbipd`, the service reports `waiting for phone` whose line includes `Device busy` or the "used by Windows" warning and the close-the-program action. It does not report `service failed, retrying`.
-- [ ] Unit: with the phone held for longer than all five restart delays put together, the service never reports `service stopped`. When the fake stops reporting busy, it reaches `ready` with no restart.
-- [ ] Unit: a held-phone attempt leaves the phone detached and the attachment record cleared, as for other unavailable outcomes.
-- [ ] Unit: for a non-held attach failure (for example `WSL usbip: error: tcp connect`), the retry and stop lines quote the `error` line, contain no `info` text, and `service stopped` names the attach component, not `starting the ADB container`.
-- [ ] Unit: an attach failure whose phone has meanwhile disappeared from `usbipd state` is still reported as unplugged.
-- [ ] Quoted `usbipd` text in report lines contains no control characters and respects the existing length limits.
-- [ ] The operator guide matches the new lines and component name, and the `unit` and `cli` tiers pass.
+- [x] Unit: given the real held-phone output above from a fake `usbipd`, the service reports `waiting for phone` whose line includes `Device busy` or the "used by Windows" warning and the close-the-program action. It does not report `service failed, retrying`.
+- [x] Unit: with the phone held for longer than all five restart delays put together, the service never reports `service stopped`. When the fake stops reporting busy, it reaches `ready` with no restart.
+- [x] Unit: a held-phone attempt leaves the phone detached and the attachment record cleared, as for other unavailable outcomes.
+- [x] Unit: for a non-held attach failure (for example `WSL usbip: error: tcp connect`), the retry and stop lines quote the `error` line, contain no `info` text, and `service stopped` names the attach component, not `starting the ADB container`.
+- [x] Unit: an attach failure whose phone has meanwhile disappeared from `usbipd state` is still reported as unplugged.
+- [x] Quoted `usbipd` text in report lines contains no control characters and respects the existing length limits.
+- [x] The operator guide matches the new lines and component name, and the `unit` and `cli` tiers pass.
 
 **Out of scope:**
 - `usbipd bind` with a holder: a first-time bind exited 0 there, so the holder only shows at attach.

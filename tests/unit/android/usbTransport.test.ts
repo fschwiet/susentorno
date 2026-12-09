@@ -1,6 +1,7 @@
 import { PassThrough } from 'node:stream';
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
+  DeviceAttachError,
   DeviceUnavailableError,
   DeviceUnverifiedError,
   type AcquiredDevice,
@@ -8,7 +9,7 @@ import {
 import { ADB_DEVICE_GROUP_ID, type LinuxUsbDevice } from '../../../src/android/usbLinux';
 import { detachAssignedPhone, createUsbTransport } from '../../../src/android/usbTransport';
 import { createUsbipd } from '../../../src/android/usbipd';
-import { fakeUsbipd, GUID_A, PIXEL, type FakeDevice } from './fakeUsbipd';
+import { fakeUsbipd, GUID_A, HELD_ATTACH_OUTPUT, PIXEL, type FakeDevice } from './fakeUsbipd';
 
 const SERIAL = '0A1B2C3D4E5F';
 const BOUND: FakeDevice = { ...PIXEL, PersistedGuid: GUID_A };
@@ -248,7 +249,62 @@ describe('attaching and verifying the assigned phone', () => {
     });
   });
 
+  describe('is held by another Windows program', () => {
+    it('is unavailable, with the usbipd text and an action to close the program', async () => {
+      const { world, transport } = setup();
+      world.usb.attachExit = 1;
+      world.usb.attachOutput = HELD_ATTACH_OUTPUT;
+      const error = (await failure(transport.acquire())) as DeviceUnavailableError;
+      expect(error).toBeInstanceOf(DeviceUnavailableError);
+      expect(error).not.toBeInstanceOf(DeviceUnverifiedError);
+      expect(error.message).toContain('in use by another Windows program');
+      expect(error.message).toContain('Device busy (exported)');
+      expect(error.message).toContain('appears to be used by Windows');
+      expect(error.message).not.toContain('Using WSL distribution');
+      expect(error.action).toContain('adb kill-server');
+      expect(error.action).toContain('Access then returns by itself');
+    });
+
+    it('leaves the phone detached and the record cleared', async () => {
+      const { world, transport } = setup();
+      world.usb.attachExit = 1;
+      world.usb.attachOutput = HELD_ATTACH_OUTPUT;
+      await failure(transport.acquire());
+      expect(world.usb.devices[0].ClientIPAddress ?? null).toBeNull();
+      expect(world.linux).toEqual([]);
+      expect(world.record).toEqual([`save ${SERIAL}`, 'clear']);
+    });
+
+    it('is still reported as unplugged when the phone has gone meanwhile', async () => {
+      const { world, transport } = setup();
+      world.usb.attachExit = 1;
+      world.usb.attachOutput = HELD_ATTACH_OUTPUT;
+      const inner = world.usb.run;
+      world.usb.run = async (args) => {
+        if (args[0] === 'attach') world.usb.devices = [];
+        return inner(args);
+      };
+      const error = await failure(transport.acquire());
+      expect(error).toBeInstanceOf(DeviceUnavailableError);
+      expect(error.message).toContain('unplugged while it was being attached');
+    });
+  });
+
   describe('is a fault in the service', () => {
+    it('a failed attach says which part failed, with the error line and no info text', async () => {
+      const { world, transport } = setup();
+      world.usb.attachExit = 1;
+      world.usb.attachOutput = [
+        'usbipd: info: Detected networking mode nat.',
+        'WSL usbip: error: tcp connect',
+      ].join('\n');
+      const error = await failure(transport.acquire());
+      expect(error).toBeInstanceOf(DeviceAttachError);
+      expect(error).not.toBeInstanceOf(DeviceUnavailableError);
+      expect(error.message).toContain('tcp connect');
+      expect(error.message).not.toContain('Detected networking');
+    });
+
     it('a failed attach of a phone that is still there', async () => {
       const { world, transport } = setup();
       world.usb.attachExit = 1;

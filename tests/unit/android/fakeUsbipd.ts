@@ -43,6 +43,19 @@ export const PIXEL: FakeDevice = {
   Description: 'Pixel 6',
   BusId: '2-3',
 };
+/**
+ * The output of `usbipd attach --wsl` while a host adb.exe server holds the phone, as the
+ * maintainer recorded it on a physical host in ticket 22 (a real capture).
+ */
+export const HELD_ATTACH_OUTPUT = [
+  "usbipd: info: Using WSL distribution 'Ubuntu' to attach; the device will be available in all WSL 2 distributions.",
+  "usbipd: info: Detected networking mode 'nat'.",
+  'usbipd: info: Using IP address 172.30.224.1 to reach the host.',
+  'WSL usbip: error: Attach Request for 1-1 failed - Device busy (exported)',
+  "usbipd: warning: The device appears to be used by Windows; stop the software using the device, or bind the device using the '--force' option.",
+  "usbipd: error: Failed to attach device with busid '1-1'.",
+].join('\n');
+
 export const GUID_A = '11111111-2222-3333-4444-555555555555';
 
 /** A usbipd.exe whose state and exit codes are plain data. */
@@ -54,6 +67,8 @@ export interface FakeUsbipd {
   bindExit: number;
   unbindExit: number;
   attachExit: number;
+  /** What a failed attach says, in place of the short default. */
+  attachOutput: string | undefined;
   detachExit: number;
   bindStderr: string;
   stateOutput: string | undefined;
@@ -69,6 +84,7 @@ export function fakeUsbipd(initial: FakeDevice[]): FakeUsbipd {
     bindExit: 0,
     unbindExit: 0,
     attachExit: 0,
+    attachOutput: undefined,
     detachExit: 0,
     bindStderr: '',
     stateOutput: undefined,
@@ -100,7 +116,11 @@ export function fakeUsbipd(initial: FakeDevice[]): FakeUsbipd {
       // FROM SOURCE (CommandHandlersCli.cs): `attach --wsl --busid <id>` and `detach --busid <id>`.
       if (verb === 'attach' && args.join(' ') === `attach --wsl --busid ${args[3]}`) {
         if (host.attachExit !== 0) {
-          return { exitCode: host.attachExit, stdout: '', stderr: 'usbipd: error: attach failed' };
+          return {
+            exitCode: host.attachExit,
+            stdout: '',
+            stderr: host.attachOutput ?? 'usbipd: error: attach failed',
+          };
         }
         host.devices = host.devices.map((d) =>
           d.BusId === args[3] ? { ...d, ClientIPAddress: '172.26.144.2' } : d,

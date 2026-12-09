@@ -9,11 +9,20 @@ import {
   isUsbSerial,
   printable,
   UsbipdDeviceAmbiguousError,
+  UsbipdAttachError,
   UsbipdDeviceMissingError,
   UsbipdError,
   type UsbipdRun,
 } from '../../../src/android/usbipd';
-import { fakeFirewall, fakeUsbipd, GUID_A, installerRow, PIXEL, WSL } from './fakeUsbipd';
+import {
+  fakeFirewall,
+  fakeUsbipd,
+  GUID_A,
+  HELD_ATTACH_OUTPUT,
+  installerRow,
+  PIXEL,
+  WSL,
+} from './fakeUsbipd';
 
 /*
  * Fixture provenance: see fakeUsbipd.ts for the CAPTURED and FROM SOURCE labels. Used here:
@@ -425,6 +434,57 @@ describe('usbipd adapter: attaching and detaching the phone', () => {
   it('reports a failed attach with what usbipd said, stripped of control characters', async () => {
     const run = async () => ({ exitCode: 1, stdout: '', stderr: 'usbipd: error: busy\u001b[2J' });
     await expect(createUsbipd(run).attach('2-3')).rejects.toThrow('busy?[2J');
+  });
+
+  it('recognizes a phone held by Windows, and quotes the error and warning but not the info lines', async () => {
+    const host = fakeUsbipd([{ ...PIXEL, PersistedGuid: GUID_A }]);
+    host.attachExit = 1;
+    host.attachOutput = HELD_ATTACH_OUTPUT;
+    const error = await createUsbipd(host.run)
+      .attach('2-3')
+      .catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(UsbipdAttachError);
+    const attach = error as UsbipdAttachError;
+    expect(attach.heldByWindows).toBe(true);
+    for (const text of [attach.fact, attach.message]) {
+      expect(text).toContain('Device busy (exported)');
+      expect(text).toContain('appears to be used by Windows');
+      expect(text).not.toContain('Using WSL distribution');
+    }
+  });
+
+  it('does not take another failed attach for a held phone, and quotes only its error line', async () => {
+    const host = fakeUsbipd([{ ...PIXEL, PersistedGuid: GUID_A }]);
+    host.attachExit = 1;
+    host.attachOutput = [
+      'usbipd: info: Detected networking mode nat.',
+      'WSL usbip: error: tcp connect',
+    ].join('\r\n');
+    const error = (await createUsbipd(host.run)
+      .attach('2-3')
+      .catch((caught: unknown) => caught)) as UsbipdAttachError;
+    expect(error).toBeInstanceOf(UsbipdAttachError);
+    expect(error.heldByWindows).toBe(false);
+    expect(error.message).toContain('tcp connect');
+    expect(error.message).not.toContain('Detected networking');
+  });
+
+  it('falls back to the whole output when it has no error or warning lines', async () => {
+    const run = async () => ({ exitCode: 1, stdout: 'something odd', stderr: '' });
+    await expect(createUsbipd(run).attach('2-3')).rejects.toThrow('something odd');
+  });
+
+  it('cleans and limits each quoted line', async () => {
+    const run = async () => ({
+      exitCode: 1,
+      stdout: '',
+      stderr: `usbipd: error: ${'x'.repeat(500)}\u001b[2J\nusbipd: warning: w\u0007`,
+    });
+    const error = (await createUsbipd(run)
+      .attach('2-3')
+      .catch((caught: unknown) => caught)) as UsbipdAttachError;
+    expect(error.fact).not.toMatch(/\p{Cc}/u);
+    expect(error.fact.length).toBeLessThan(500);
   });
 
   it('detaches the assigned phone by its bus ID in the current state, and no other device', async () => {

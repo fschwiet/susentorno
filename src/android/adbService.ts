@@ -10,6 +10,7 @@ import { detachPhoneOnThisHost } from './usbTransport';
 import { describeAssignedDevice, type AndroidAssignment } from './assignment';
 import { realClock, type Clock } from './clock';
 import {
+  DeviceAttachError,
   DeviceUnavailableError,
   DeviceUnverifiedError,
   type DeviceTransport,
@@ -89,6 +90,7 @@ const COMPONENT = {
   cleanup: 'cleaning up an earlier ADB container',
   image: 'the ADB image',
   start: 'starting the ADB container',
+  attach: 'attaching the phone',
   server: 'the ADB server',
   removal: 'removing the ADB container',
 };
@@ -229,7 +231,11 @@ ${action}`;
         return { state: 'fault', detail, component: COMPONENT.image, final: true };
       }
       mayHaveLeftovers = true;
-      return { state: 'fault', detail, component };
+      return {
+        state: 'fault',
+        detail,
+        component: error instanceof DeviceAttachError ? COMPONENT.attach : component,
+      };
     }
 
     server = started;

@@ -15,9 +15,14 @@ import {
 } from '../../../src/android/assignment';
 import { AdbImageMissingError } from '../../../src/android/adbToolsError';
 import {
+  DeviceAttachError,
   DeviceUnavailableError,
   DeviceUnverifiedError,
+  type DeviceTransport,
 } from '../../../src/android/deviceTransport';
+import { createUsbTransport } from '../../../src/android/usbTransport';
+import { createUsbipd } from '../../../src/android/usbipd';
+import { fakeUsbipd, GUID_A, HELD_ATTACH_OUTPUT, PIXEL } from './fakeUsbipd';
 import { envPaths } from '../../../src/envPaths';
 
 const EMULATOR = { kind: 'emulator', host: '127.0.0.1', port: 5555 } as const;
@@ -124,7 +129,12 @@ function fakeHost() {
   return state;
 }
 
-async function start(device: AssignedDevice = EMULATOR): Promise<void> {
+async function start(
+  device: AssignedDevice = EMULATOR,
+  transport: DeviceTransport = {
+    acquire: () => Promise.reject(new Error('the fake server needs no device')),
+  },
+): Promise<void> {
   assignment = saveAndroidAssignment(envPaths(cwd), 'test', device).assignment;
   service = await startAdbService(
     {
@@ -136,7 +146,7 @@ async function start(device: AssignedDevice = EMULATOR): Promise<void> {
       report: (line) => reports.push(line),
     },
     {
-      transport: { acquire: () => Promise.reject(new Error('the fake server needs no device')) },
+      transport,
       startServer: host.startServer,
       removeLeftovers: host.removeLeftovers,
       clock,
@@ -350,6 +360,112 @@ describe('the next action for a missing phone', () => {
     expect(reports[1]).toContain(
       'Reconnect it, and unlock it if needed. Access then returns by itself',
     );
+  });
+});
+
+/** A phone that usbipd-win shows, and the transport that attaches it. */
+function usbPhone() {
+  const usb = fakeUsbipd([{ ...PIXEL, PersistedGuid: GUID_A }]);
+  const record: string[] = [];
+  const run = usb.run;
+  usb.run = async (args) => {
+    const result = await run(args);
+    if (args[0] === 'attach' && result.exitCode === 0) attached = true;
+    if (args[0] === 'detach') attached = false;
+    return result;
+  };
+  let attached = false;
+  const transport = createUsbTransport({
+    serial: '0A1B2C3D4E5F',
+    isolationName: 'test',
+    usb: createUsbipd((args) => usb.run(args)),
+    linux: {
+      listDevices: async () =>
+        attached ? [{ serial: '0A1B2C3D4E5F', node: '/dev/bus/usb/001/004' }] : [],
+      grantNode: async () => {},
+    },
+    record: { save: () => void record.push('save'), clear: () => void record.push('clear') },
+    clock,
+  });
+  return { usb, record, transport, isAttached: () => attached };
+}
+
+/** A server start that first gets the phone from the transport, as the real one does. */
+const startThroughTransport = (transport: DeviceTransport): void => {
+  const inner = host.startServer;
+  host.startServer = async (options) => {
+    const device = await transport.acquire();
+    try {
+      return await inner(options);
+    } catch (error) {
+      await device.release();
+      throw error;
+    }
+  };
+};
+
+describe('a phone held by another Windows program', () => {
+  const USB_PHONE = { kind: 'usb', serial: '0A1B2C3D4E5F' } as const;
+
+  it('waits as an absent phone does, quoting usbipd and saying to close the program', async () => {
+    const { usb, transport, record, isAttached } = usbPhone();
+    usb.attachExit = 1;
+    usb.attachOutput = HELD_ATTACH_OUTPUT;
+    startThroughTransport(transport);
+    await start(USB_PHONE, transport);
+    expect(states()).toEqual(['waiting for phone']);
+    expect(reports[0]).toContain('Device busy (exported)');
+    expect(reports[0]).toContain('appears to be used by Windows');
+    expect(reports[0]).toContain('adb kill-server');
+    expect(reports[0]).not.toContain('Using WSL distribution');
+    expect(reports[0]).not.toContain('service failed');
+    expect(isAttached()).toBe(false);
+    expect(record.at(-1)).toBe('clear');
+  });
+
+  it('never stops however long it is held, and is ready by itself once it is let go', async () => {
+    const { usb, transport } = usbPhone();
+    usb.attachExit = 1;
+    usb.attachOutput = HELD_ATTACH_OUTPUT;
+    startThroughTransport(transport);
+    await start(USB_PHONE, transport);
+    await clock.advance(5 * MINUTE);
+    expect(states()).toEqual(['waiting for phone']);
+    expect(reports.join('\n')).not.toContain('service stopped');
+    const attempts = host.starts();
+
+    usb.attachExit = 0;
+    await clock.advance(10_000);
+    expect(states()).toEqual(['waiting for phone', 'ready']);
+    expect(host.starts()).toBe(attempts + 1);
+  });
+});
+
+describe('a failed attach that is not a held phone', () => {
+  it('is a fault that quotes the error line and names the attach as the component', async () => {
+    const { usb, transport } = usbPhone();
+    usb.attachExit = 1;
+    usb.attachOutput = [
+      'usbipd: info: Detected networking mode nat.',
+      'WSL usbip: error: tcp connect',
+    ].join('\n');
+    startThroughTransport(transport);
+    await start({ kind: 'usb', serial: '0A1B2C3D4E5F' }, transport);
+    await clock.advance(5 * MINUTE);
+    expect(states()).toEqual(['service failed, retrying', 'service stopped']);
+    for (const line of reports) {
+      expect(line).toContain('tcp connect');
+      expect(line).not.toContain('Detected networking');
+    }
+    expect(reports[1]).toMatch(/failing component: attaching the phone\./);
+    expect(reports[1]).not.toContain('starting the ADB container');
+  });
+
+  it('names the attach for any attach error thrown while starting', async () => {
+    host.problem = new DeviceAttachError('usbipd could not attach bus ID 2-3');
+    await start();
+    await clock.advance(5 * MINUTE);
+    expect(reports.at(-1)).toMatch(/failing component: attaching the phone\./);
   });
 });
 
