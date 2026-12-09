@@ -740,7 +740,7 @@ export async function checkUsbipExposure(
       `ConvertTo-Json -Compress -InputObject $rows } ` +
       `catch { Write-Output "ERROR: $($_.Exception.Message)"; exit 1 }`,
   );
-  if (result.exitCode !== 0 && /access is denied|0x80070005/i.test(result.stdout)) {
+  if (result.exitCode !== 0 && /access (is )?denied|0x80070005/i.test(result.stdout)) {
     return {
       state: 'denied',
       detail: printable(result.stdout.trim(), 200),

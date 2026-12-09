@@ -6,7 +6,7 @@
 
 **Category:** bug
 
-**Status:** ready-for-review
+**Status:** resolved
 
 Found in [ticket 23](23-accept-the-feature-on-the-physical-host.md), on the physical host. From a PowerShell window that was not elevated:
 
