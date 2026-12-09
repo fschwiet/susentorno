@@ -44,6 +44,14 @@ Not chosen: a forced bind, which covers only USB modes set up in advance, and Wi
 
 What tethering adds is a network between the phone and Windows, which lets a program on the phone try to connect to the host. Windows Firewall blocks inbound connections by default on that adapter, as it does on the Internal switch. Existing allow rules that are not tied to an interface, such as one for a development server, can apply to both. So this is a second path to those services, not a way past a stricter limit on the Internal switch. It also adds a default route and DNS server that the host may use, and the unlock default can outlast the run and the guest.
 
+### Check without elevation (2026-12-09)
+
+Same Samsung phone (`04e8:6860`, bus ID 1-1), `usbipd-win` 5.3.0. The phone was unbound (`usbipd unbind`) with a temporary `usbipd policy add --effect Allow --operation AutoBind --busid 1-1`, from an elevated shell. The attach was run from a shell the maintainer confirmed was not elevated (`IsInRole(Administrator)` was `False`, integrity level `Medium Mandatory Level`).
+
+- **Passed.** `usbipd attach --wsl --busid 1-1` exited 0 with no prompt and no administrator error, and the phone showed as `Attached`. The policy bound it, so no elevation is needed.
+- The first attempt hung with `usbipd: warning: A firewall appears to be blocking the connection` because the `usbipd` rule was still limited to the interface GUID from before the reboot ([ticket 24](24-keep-the-usbip-rule-valid-across-a-reboot.md)). It had passed the bind step without an error before that. The shell had to be closed. Repointing the rule at the current WSL adapter made the attach succeed. The rule was left pointing at the current adapter.
+- Afterwards the phone was detached, the policy was removed and the phone was `Shared` again. `usbipd detach` said the phone was already not attached.
+
 ## Agent Brief
 
 **Category:** bug
@@ -74,7 +82,7 @@ With the AutoBind policy in place and the phone not bound, `usbipd attach` must 
 
 **Acceptance criteria:**
 
-- [ ] The check without elevation is recorded here and passed.
+- [x] The check without elevation is recorded here and passed.
 - [ ] Hosting attaches a phone that returns under an unbound product when the policy allows it, and reaches `ready` with no command from the operator.
 - [ ] A device with a different, missing or duplicated serial is still refused, with the policy in place.
 - [ ] The policy is added once, replaced after a port change, and removed by `--clear`. Policies susentorno did not create are left alone.
