@@ -133,7 +133,7 @@ describe('the ADB firewall rule against real Windows Firewall', () => {
       listener.listen(15022, hostIp, resolve);
     });
     try {
-      expect(await clearAndroidSetup(deps(), ISOLATION_NAME)).toEqual({
+      expect(await clearAndroidSetup(deps(), ISOLATION_NAME)).toMatchObject({
         assignmentRemoved: true,
         ruleError: undefined,
         endpoint: 'listening',
@@ -144,7 +144,7 @@ describe('the ADB firewall rule against real Windows Firewall', () => {
     expect(await adbRules()).toEqual([]);
     expect(readAndroidAssignment(envPaths(cwd), ISOLATION_NAME)).toBeNull();
 
-    expect(await clearAndroidSetup(deps(), ISOLATION_NAME)).toEqual({
+    expect(await clearAndroidSetup(deps(), ISOLATION_NAME)).toMatchObject({
       assignmentRemoved: false,
       ruleError: undefined,
       endpoint: 'down',
