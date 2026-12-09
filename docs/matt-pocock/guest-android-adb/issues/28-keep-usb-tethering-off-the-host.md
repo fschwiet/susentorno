@@ -46,6 +46,7 @@ The documentation covers the phone's own internet access but not tethering. When
 - ADR 0034 records the accepted risk: a guest can turn tethering on, even on a locked, offline phone, which gives Windows a network adapter, default route and DNS server from the phone. It states the exposure as described under "Decision" above and does not claim more than was tested.
 - The operator guide says to keep USB tethering off and to set "Default USB configuration" to "Charging phone only". It says this prevents accidents but does not stop a guest, which can change both.
 - The guide says to unplug the phone if tethering comes on, to unplug it when a run ends, and to check that the default is still "Charging phone only" before using the phone again, with this or any other computer.
+- The guide says that if Windows asks about the phone's network, leave it as Public. Windows chose Public by itself in the test, and Private would usually allow more inbound connections.
 - The offline confirmation at opt-in briefly says that a guest can also turn on USB tethering, and to unplug the phone if that happens. What the operator confirms, and `--android-phone-offline`, do not change.
 - When the assigned phone is connected but not bound, `run-hosting` and `android-check` first say that USB tethering may be on and to unplug the phone or turn tethering off. They suggest `android-setup` only if the phone is still not shared after that. The guide's recovery table matches the new text.
 
