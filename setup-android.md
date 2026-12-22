@@ -10,9 +10,9 @@ Complete [setup-machine.md](setup-machine.md), [setup-environment.md](setup-envi
 
 Three things to understand before you start:
 
-- **ADB is off unless you ask for it, every time.** Each `run-hosting` start has ADB off. You opt in with `--android` and confirm the phone is offline. Stopping `run-hosting` closes everything. The assignment and its keys are kept for the next run.
+- **ADB is off unless you ask for it, every time.** Each `run-hosting` start has ADB off. You opt in with `--android`, and it warns you to keep the phone offline. Stopping `run-hosting` closes everything. The assignment and its keys are kept for the next run.
 - **Every guest on the selected Internal switch can use the phone.** Anyone in such a guest who holds the guest's tunnel key can run commands on the phone. Guests on other host networks (other `--isolation-name` values) and other host interfaces cannot. To give the phone to one guest only, give that guest its own isolation name. See [Limiting access to one guest](#limiting-access-to-one-guest).
-- **The phone's own network is outside network policy.** A guest can run commands on the phone, so a phone with Wi-Fi or mobile data is a route around the proxy stack that susentorno can neither enforce against nor see. That is why you take it offline, confirm it at every opt-in, keep it offline, and unplug it if it reconnects. Use a dedicated test phone, not your personal one.
+- **The phone's own network is outside network policy.** A guest can run commands on the phone, so a phone with Wi-Fi or mobile data is a route around the proxy stack that susentorno can neither enforce against nor see. That is why you take it offline, keep it offline, and unplug it if it reconnects. Hosting warns you of this at every opt-in but does not wait for an answer, so a phone that has come back online is still served. Use a dedicated test phone, not your personal one.
 
 ## Prerequisites
 
@@ -56,7 +56,7 @@ If you change this later, rerun `android-setup` (see [Recovery](#recovery)).
 
 ### 2. Take the phone offline
 
-Turn off Wi-Fi and mobile data (airplane mode with Wi-Fi left off is the usual way; removing the SIM is stricter). The phone must stay offline while ADB is enabled. susentorno cannot check or enforce this, and it will ask you to confirm it in step 5.
+Turn off Wi-Fi and mobile data (airplane mode with Wi-Fi left off is the usual way; removing the SIM is stricter). The phone must stay offline while ADB is enabled. susentorno cannot check or enforce this; it only warns you in step 5.
 
 ### 3. Plug the phone in, and unlock it
 
@@ -103,13 +103,13 @@ In the environment directory on the host (a normal terminal is enough):
 susentorno run-hosting --android
 ```
 
-`run-hosting` checks the setup before it starts anything, then asks you to confirm:
+`run-hosting` checks the setup before it starts anything, then warns you and carries on:
 
 ```text
-Guests will be able to run commands on the USB phone <serial>, and its own network is outside network policy. Is it offline, with Wi-Fi and mobile data off, and will it stay offline for this run? [y/N]
+run-hosting: WARNING — guests will be able to run commands on the USB phone <serial>, and its own network is outside network policy. Keep it offline, with Wi-Fi and mobile data off, for this run.
 ```
 
-Answer `y` only if it is true. Any other answer stops hosting from starting. To start from a script, pass `--android-phone-offline` as well; with no terminal and no flag, startup fails. `--android` cannot be combined with `--no-forward`, and `--android-phone-offline` does nothing without `--android`.
+It asks nothing, so it starts the same way from a script. If the phone is not offline, stop `run-hosting` or unplug the phone. `--android` cannot be combined with `--no-forward`.
 
 Once the listener is up you see `run-hosting: ADB service listening on <address>:15022`. The service then attaches the phone to WSL, checks it is the assigned phone, and reports its state, one line per change, starting with `run-hosting: ADB `. Repeats are not printed. Depending on the phone's state you see some of these:
 
@@ -265,8 +265,6 @@ These stop `run-hosting --android` before anything starts, each naming the fix. 
 | `The USB/IP firewall rule is out of date: '<name>' no longer match the current WSL network (<address> on <subnet>). Rerun 'susentorno android-setup' to update it.` | The WSL address or subnet changed, or the rule is in the earlier adapter-limited form. Rerun `android-setup`; it keeps the keys. |
 | `the firewall rule '<name>' is missing` (or `is not limited to guests reaching <address> on this host network`, or `could not be checked`). `Rerun 'susentorno android-setup' to repair it.` | Rerun `android-setup`. Recreating the host network (`delete-host-network`) removes the rule, so rerun it afterwards too. |
 | `the ADB image susentorno-adb:<version> is not built. Run 'susentorno android-setup --isolation-name <name>' to build it (a susentorno update changes the image)` (or `could not check for the ADB image ...` when Docker does not answer) | Run the command it names, or start Docker. This is what a susentorno update looks like. |
-| `--android needs confirmation that the USB phone <serial> is offline, and there is no terminal to ask at. Take it offline, then pass --android-phone-offline.` | Take it offline, then add `--android-phone-offline`. |
-| `not confirmed that the USB phone <serial> is offline. Take it offline, then start again, or start without --android.` | Take it offline and start again. |
 | `--android cannot be combined with --no-forward ...` | Drop one of them. |
 | `the saved assignment at <file> is damaged. Run 'susentorno android-setup --clear', then assign the device again.` | Do as it says. `setup-guest-windows` also refuses a damaged assignment, before asking for a password. |
 

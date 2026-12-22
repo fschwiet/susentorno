@@ -71,11 +71,12 @@ const runAndroid = (...args: string[]) =>
   runHosting('--isolation-name', ISOLATION_NAME, '--android', ...args);
 
 describe('susentorno run-hosting --android', () => {
-  it('documents both options and that ADB is off by default', async () => {
+  it('documents the option and that ADB is off by default', async () => {
     const { stdout } = await runHosting('--help');
     const help = stdout.replace(/\s+/g, ' ');
     expect(help).toContain('--android ');
-    expect(help).toContain('--android-phone-offline');
+    expect(help).not.toContain('--android-phone-offline');
+    expect(help).not.toContain('confirm');
     expect(help).toContain('off unless --android is given');
   });
 
@@ -85,33 +86,27 @@ describe('susentorno run-hosting --android', () => {
     expect(stderr).toContain('--android cannot be combined with --no-forward');
   }, 60_000);
 
-  it('refuses the offline confirmation without --android', async () => {
-    const { exitCode, stderr } = await runHosting('--no-forward', '--android-phone-offline');
+  it('no longer knows the offline confirmation option', async () => {
+    const { exitCode, stderr } = await runAndroid('--android-phone-offline');
     expect(exitCode).toBe(1);
-    expect(stderr).toContain('Add --android');
+    expect(stderr).toContain("unknown option '--android-phone-offline'");
   }, 60_000);
 
   it('refuses a missing assignment and names the setup command', async () => {
     clearAndroidAssignment(envPaths(cwd), ISOLATION_NAME);
-    const { exitCode, stdout, stderr } = await runAndroid('--android-phone-offline');
+    const { exitCode, stdout, stderr } = await runAndroid();
     expect(exitCode).toBe(1);
     expect(stderr).toContain('needs an assigned device');
     expect(stderr).toContain(`'susentorno android-setup --isolation-name ${ISOLATION_NAME}'`);
     expect(stdout).not.toContain('listening');
+    expect(stderr).not.toContain('WARNING');
   }, 60_000);
 
   describe('with an assignment', () => {
     beforeAll(() => void saveAndroidAssignment(envPaths(cwd), ISOLATION_NAME, EMULATOR));
 
-    it('refuses to start without a terminal or the offline confirmation', async () => {
-      const { exitCode, stdout, stderr } = await runAndroid();
-      expect(exitCode).toBe(1);
-      expect(stderr).toContain('pass --android-phone-offline');
-      expect(stdout).not.toContain('listening');
-    }, 60_000);
-
     it('refuses a missing firewall rule, then a wrongly scoped one', async () => {
-      const missing = await runAndroid('--android-phone-offline');
+      const missing = await runAndroid();
       expect(missing.exitCode).toBe(1);
       expect(missing.stderr).toContain(`the firewall rule '${RULE_NAME}' is missing`);
       expect(missing.stderr).toContain('Rerun ');
@@ -122,13 +117,14 @@ describe('susentorno run-hosting --android', () => {
           `-LocalPort 15022 -LocalAddress 192.0.2.1 -Action Allow`,
       );
       expect(created.exitCode).toBe(0);
-      const wrong = await runAndroid('--android-phone-offline');
+      const wrong = await runAndroid();
       expect(wrong.exitCode).toBe(1);
       expect(wrong.stderr).toContain('is not limited to guests');
       expect(wrong.stderr).toContain(
         `'susentorno android-setup --isolation-name ${ISOLATION_NAME}'`,
       );
       expect(`${missing.stdout}${wrong.stdout}`).not.toContain('listening');
+      expect(`${missing.stderr}${wrong.stderr}`).not.toContain('WARNING');
     }, 120_000);
   });
 });

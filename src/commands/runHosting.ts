@@ -30,7 +30,6 @@ import { removeLeftoverAdbContainers } from '../android/adbContainers';
 import { realDockerCli } from '../android/dockerCli';
 import { detachPhoneOnThisHost } from '../android/usbTransport';
 import { startAdbService } from '../android/adbService';
-import { promptText } from '../cliPrompt';
 import { ADB_SSH_PORT } from '../hostNetwork/adbFirewallRule';
 import { startDhcpServer } from '../runHosting/dhcpServer';
 import { allocateColorPorts } from '../runHosting/allocateColorPorts';
@@ -75,7 +74,6 @@ interface RunHostingOptions {
   forward: boolean;
   isolationName?: string;
   android?: boolean;
-  androidPhoneOffline?: boolean;
   upstreamOverride: UpstreamOverride[];
   injectFault?: InjectFault;
   skipAllowList?: boolean;
@@ -155,11 +153,7 @@ export function registerRunHosting(program: Command): void {
     .option(
       '--android',
       'for this run only, let guests on the Internal switch use ADB with the device assigned by ' +
-        'android-setup; asks you to confirm that the device is offline',
-    )
-    .option(
-      '--android-phone-offline',
-      'confirm that the assigned device is offline and will stay so for this run, instead of being asked',
+        'android-setup; keep that device offline',
     )
     .option(
       '--upstream-override <sniHost=host:port>',
@@ -217,13 +211,6 @@ export function registerRunHosting(program: Command): void {
           console.error(
             'run-hosting: --android cannot be combined with --no-forward, which leaves no ' +
               'guest-facing address to serve ADB on. Drop one of them.',
-          );
-          process.exitCode = 1;
-          return;
-        }
-        if (options.androidPhoneOffline && !options.android) {
-          console.error(
-            'run-hosting: --android-phone-offline does not enable ADB by itself. Add --android, or drop it.',
           );
           process.exitCode = 1;
           return;
@@ -367,11 +354,10 @@ export function registerRunHosting(program: Command): void {
                 isolationName: options.isolationName,
                 network: internalNetwork,
                 homedir: homedir(),
-                phoneOffline: options.androidPhoneOffline === true,
               },
               {
                 exec: createRealPowerShellExec(),
-                ask: process.stdin.isTTY ? (question) => promptText(question) : undefined,
+                warn: (message) => console.warn(`run-hosting: ${message}`),
               },
             );
           } catch (err) {

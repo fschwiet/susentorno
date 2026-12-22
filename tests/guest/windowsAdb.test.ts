@@ -243,7 +243,7 @@ function saveHostingOutput(running: ProxyStack): void {
 async function startHosting({ android }: { android: boolean }): Promise<ProxyStack> {
   const started = await startProxyStack({
     forward: { isolationName: ISOLATION_NAME },
-    extraArgs: android ? ['--android', '--android-phone-offline'] : [],
+    extraArgs: android ? ['--android'] : [],
     reuseEnvironment: true,
   });
   stack = started;
@@ -286,7 +286,7 @@ describe.skipIf(avd === undefined)('ADB from a disposable isolated Windows guest
 
     stack = await startProxyStack({
       forward: { isolationName: ISOLATION_NAME },
-      extraArgs: ['--android', '--android-phone-offline'],
+      extraArgs: ['--android'],
       beforeHosting: async () => {
         await runCli(['android-setup', '--emulator-endpoint', emulator.endpoint]);
       },
@@ -757,7 +757,7 @@ describe.skipIf(avd === undefined)('ADB from a disposable isolated Windows guest
       const leftBefore = await findAdbContainers(envPaths(envParent), ISOLATION_NAME);
       const refused = await runHostingToExit({
         forward: { isolationName: ISOLATION_NAME },
-        extraArgs: ['--android', '--android-phone-offline'],
+        extraArgs: ['--android'],
       });
       writeFileSync(join(roleArtifacts, 'run-hosting-refused.log'), refused.output);
       expect(refused.exitCode, refused.output).not.toBe(0);

@@ -20,7 +20,7 @@ From the user's side:
 
 1. Enable USB debugging on the phone, take the phone offline, and plug it in.
 2. In the environment directory, run `susentorno android-setup` from an elevated terminal and pick the phone.
-3. Start `susentorno run-hosting --android`, confirm the phone is offline, and approve the ADB key on the phone.
+3. Start `susentorno run-hosting --android`, heed the warning to keep the phone offline, and approve the ADB key on the phone.
 4. Provision the guest, either as part of `setup-guest-windows` or with `susentorno android-setup-guest` for a guest that is already isolated.
 5. In the guest, run the launcher and use the `adb.exe -H 127.0.0.1 -P <port>` command it prints.
 
@@ -43,8 +43,8 @@ Unplugging the phone cuts device access immediately. Stopping `run-hosting` clos
 ### Enabling access for a run
 
 10. As a security-conscious user, I want every `run-hosting` start to have ADB off by default, including after a host restart, so that access never persists unnoticed.
-11. As a susentorno user, I want to opt in with a flag and confirm the phone is offline for this run, so that the phone's own network path is a deliberate decision each time.
-12. As a susentorno user, I want a flag that supplies the offline confirmation, so that I can start hosting from a script.
+11. As a susentorno user, I want to opt in with a flag and be warned to keep the phone offline for this run, so that I am reminded of the phone's own network path each time.
+12. As a susentorno user, I want `--android` to start hosting without any further input, so that I can start it from a script.
 13. As a susentorno user, I want opting in without a saved assignment to fail at startup and name the setup command, so that I don't run believing ADB is available.
 14. As a susentorno user, I want the assignment and keys kept across ordinary stops, so that I set up a phone once.
 15. As a susentorno user, I want to approve a dedicated ADB key on the phone, so that this access is separate from my own computer's.
@@ -121,7 +121,7 @@ Unplugging the phone cuts device access immediately. Stopping `run-hosting` clos
 
 - All four accept `--isolation-name`, with the unnamed default when omitted.
 - `android-setup` takes `--serial <usb-serial>` to skip the interactive choice. It also takes `--emulator-endpoint <host:port>`, labelled "(test use only)" in help and described under Testing Decisions.
-- `run-hosting --android` prompts for the offline confirmation. `--android-phone-offline` supplies it. With no terminal and no flag, startup fails.
+- `run-hosting --android` asks nothing. Once its setup checks pass, it warns once that the device must be kept offline, with or without a terminal.
 - `--android` with `--no-forward` is rejected, as `--isolation-name` is today, because there is no guest-facing address to serve.
 - `android-setup-guest` takes `--vm-name` and `--guest-username` and prompts for the guest password, following `setup-guest-windows`. There is no password option.
 
@@ -145,7 +145,7 @@ Unplugging the phone cuts device access immediately. Stopping `run-hosting` clos
 
 One new module owns the ADB container, the relay, the SSH listener, and USB attachment. `run-hosting` starts it, gives it the assignment and Internal-switch address, prints the states it reports, and closes it. Everything below stays behind that interface.
 
-- **Configuration errors stop startup. Runtime faults do not (startup rule new).** A missing assignment, missing offline confirmation, missing or wrongly scoped firewall rule, missing ADB image (the refusal names the exact `android-setup` command, with `--isolation-name` when one is used), or missing `usbipd-win` makes `run-hosting --android` refuse to start. After startup, no ADB condition ends hosting. This is a deliberate exception to the existing rule that a failed owned service tears down the rest.
+- **Configuration errors stop startup. Runtime faults do not (startup rule new).** A missing assignment, missing or wrongly scoped firewall rule, missing ADB image (the refusal names the exact `android-setup` command, with `--isolation-name` when one is used), or missing `usbipd-win` makes `run-hosting --android` refuse to start. After startup, no ADB condition ends hosting. This is a deliberate exception to the existing rule that a failed owned service tears down the rest.
 - **Errors are contained (new).** `run-hosting` exits on any uncaught exception. The SSH listener parses bytes from an untrusted guest in that same process, so every connection, channel, and child-process error must be handled inside the module.
 - **States.** The module reports `waiting for phone`, `phone unverified`, `awaiting authorization`, `ready`, `service failed, retrying`, and `service stopped`. Each change prints one line naming the assignment and the next action. Repeats are not printed.
 - **Retries (values new).** Up to 5 consecutive restarts with increasing delay, then `service stopped` until hosting restarts with a fresh opt-in. The count resets after 5 minutes in `ready`. An absent or unapproved phone never uses the budget. A guest can use it up with `adb kill-server`, which ends ADB access for its Internal switch and nothing else.

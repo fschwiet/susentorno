@@ -7,7 +7,6 @@ import type { DockerCli, DockerResult } from '../../../src/android/dockerCli';
 import { createUsbipd } from '../../../src/android/usbipd';
 import { fakeUsbipd, installerRow, narrowRow, WSL } from './fakeUsbipd';
 import { androidAssignmentFile, saveAndroidAssignment } from '../../../src/android/assignment';
-import { PromptEndedError } from '../../../src/cliPrompt';
 import { envPaths } from '../../../src/envPaths';
 
 const EMULATOR = { kind: 'emulator', host: '127.0.0.1', port: 5555 } as const;
@@ -24,8 +23,10 @@ const SCOPED_RULE = {
 
 let cwd: string;
 let rules: object[];
-let questions: string[];
+let warnings: string[];
 let imageProblem: DockerResult | undefined;
+
+const warn = (message: string) => void warnings.push(message);
 
 /** Docker, which has the ADB image unless the test says otherwise. */
 const docker: DockerCli = async () => imageProblem ?? { exitCode: 0, stdout: '', stderr: '' };
@@ -35,103 +36,81 @@ beforeEach(() => {
   mkdirSync(envPaths(cwd).root);
   saveAndroidAssignment(envPaths(cwd), 'test', EMULATOR);
   rules = [SCOPED_RULE];
-  questions = [];
+  warnings = [];
   imageProblem = undefined;
 });
 afterEach(() => rmSync(cwd, { recursive: true, force: true }));
 
-/** `answer` undefined means there is no terminal to ask at. */
-const optIn = (answer?: string | Error, phoneOffline = false) =>
+const optIn = () =>
   confirmAdbOptIn(
     {
       paths: envPaths(cwd),
       isolationName: 'test',
       network: { adapterAlias: 'vEthernet (susentorno-test-internal)', address: '192.168.67.1' },
       homedir: 'C:\\Users\\me',
-      phoneOffline,
     },
     {
       exec: { run: async () => ({ exitCode: 0, stdout: JSON.stringify(rules) }) },
       docker,
-      ask:
-        answer === undefined
-          ? undefined
-          : async (question) => {
-              questions.push(question);
-              if (answer instanceof Error) throw answer;
-              return answer;
-            },
+      warn,
     },
   );
 
 describe('opting in to ADB', () => {
-  it.each(['y', 'Y', 'yes', 'YES'])('accepts %j as the offline confirmation', async (answer) => {
-    const { assignment } = await optIn(answer);
+  it('warns once that the device must stay offline, and asks nothing', async () => {
+    const { assignment } = await optIn();
     expect(assignment.device).toEqual(EMULATOR);
-    expect(questions).toEqual([expect.stringContaining('emulator at 127.0.0.1:5555')]);
-  });
-
-  it('takes the flag instead, and then asks nothing', async () => {
-    await optIn('n', true);
-    await optIn(undefined, true);
-    expect(questions).toEqual([]);
-  });
-
-  it.each(['', 'n', 'maybe', new PromptEndedError('cancelled', 'q')])(
-    'refuses when the answer is %j',
-    async (answer) => {
-      await expect(optIn(answer)).rejects.toThrow(/not confirmed.*offline/i);
-    },
-  );
-
-  it('refuses without a terminal or the flag', async () => {
-    await expect(optIn()).rejects.toThrow('--android-phone-offline');
+    expect(warnings).toEqual([
+      'WARNING — guests will be able to run commands on the emulator at 127.0.0.1:5555, ' +
+        'and its own network is outside network policy. ' +
+        'Keep it offline, with Wi-Fi and mobile data off, for this run.',
+    ]);
   });
 });
 
-// Each names its fix before the operator is asked anything.
+// Each names its fix, and warns of nothing.
 describe('configuration that refuses the opt-in', () => {
-  afterEach(() => expect(questions).toEqual([]));
+  afterEach(() => expect(warnings).toEqual([]));
   const setup = "'susentorno android-setup --isolation-name test'";
 
   it('a missing assignment', async () => {
     rmSync(androidAssignmentFile(envPaths(cwd), 'test'));
-    await expect(optIn('y')).rejects.toThrow(setup);
+    await expect(optIn()).rejects.toThrow(setup);
   });
 
   it('a damaged assignment', async () => {
     writeFileSync(androidAssignmentFile(envPaths(cwd), 'test'), '{}');
-    await expect(optIn('y')).rejects.toThrow('android-setup --clear --isolation-name test');
+    await expect(optIn()).rejects.toThrow('android-setup --clear --isolation-name test');
   });
 
   it('a missing firewall rule', async () => {
     rules = [];
-    const refusal = expect(optIn('y')).rejects;
+    const refusal = expect(optIn()).rejects;
     await refusal.toThrow(/is missing/);
-    await expect(optIn('y')).rejects.toThrow(setup);
+    await expect(optIn()).rejects.toThrow(setup);
   });
 
   it.each(Object.keys(SCOPED_RULE))('a firewall rule with another %s', async (field) => {
     rules = [{ ...SCOPED_RULE, [field]: 'Any' }];
-    await expect(optIn('y')).rejects.toThrow(/is not limited to/);
+    await expect(optIn()).rejects.toThrow(/is not limited to/);
     rules = [SCOPED_RULE, { ...SCOPED_RULE, [field]: 'Any' }];
-    await expect(optIn('y')).rejects.toThrow(setup);
+    await expect(optIn()).rejects.toThrow(setup);
   });
 });
 
 describe('the ADB image', () => {
-  afterEach(() => expect(questions).toEqual([]));
+  afterEach(() => expect(warnings).toEqual([]));
 
-  it('is required before anything is asked, and the refusal names the exact command', async () => {
+  it('is required, and the refusal names the exact command', async () => {
     imageProblem = { exitCode: 1, stdout: '', stderr: 'Error: No such image: susentorno-adb:1' };
-    await expect(optIn('y')).rejects.toThrow(
+    await expect(optIn()).rejects.toThrow(
       /ADB image.*not built.*Run 'susentorno android-setup --isolation-name test'/s,
     );
   });
 
   it('is not guessed at when Docker cannot say', async () => {
     imageProblem = { exitCode: 1, stdout: '', stderr: 'Cannot connect to the Docker daemon' };
-    await expect(optIn('y')).rejects.toThrow(/Docker.*Cannot connect to the Docker daemon/s);
+    await expect(optIn()).rejects.toThrow(/Docker.*Cannot connect to the Docker daemon/s);
   });
 
   it('is named without a flag for the unnamed isolation', async () => {
@@ -143,7 +122,6 @@ describe('the ADB image', () => {
         isolationName: undefined,
         network: { adapterAlias: 'vEthernet (susentorno-internal)', address: '192.168.67.1' },
         homedir: 'C:\\Users\\me',
-        phoneOffline: true,
       },
       {
         exec: {
@@ -155,7 +133,7 @@ describe('the ADB image', () => {
           }),
         },
         docker,
-        ask: undefined,
+        warn,
       },
     );
     await expect(attempt).rejects.toThrow(/Run 'susentorno android-setup'/);
@@ -173,9 +151,8 @@ it('refuses when the firewall cannot be read', async () => {
         isolationName: 'test',
         network: { adapterAlias: 'a', address: '192.168.67.1' },
         homedir: 'C:\\Users\\me',
-        phoneOffline: true,
       },
-      { exec: { run: async () => result }, docker, ask: undefined },
+      { exec: { run: async () => result }, docker, warn },
     );
     await expect(attempt).rejects.toThrow(/could not be checked/);
   }
@@ -193,14 +170,13 @@ describe('a USB assignment', () => {
     usbRows = [narrowRow];
   });
 
-  const optInUsb = (phoneOffline = true, usbipFirewallDenied = false) =>
+  const optInUsb = (usbipFirewallDenied = false) =>
     confirmAdbOptIn(
       {
         paths: envPaths(cwd),
         isolationName: 'test',
         network: { adapterAlias: 'vEthernet (susentorno-test-internal)', address: '192.168.67.1' },
         homedir: 'C:\\Users\\me',
-        phoneOffline,
       },
       {
         // The ADB rule query and the USB/IP rule query are told apart by their policy store.
@@ -215,7 +191,7 @@ describe('a USB assignment', () => {
                   ),
                 },
         },
-        ask: undefined,
+        warn,
         docker,
         usb: createUsbipd((args) => host.run(args)),
         interfaces: {
@@ -228,6 +204,7 @@ describe('a USB assignment', () => {
     const { assignment, transport } = await optInUsb();
     expect(assignment.device).toEqual(PHONE);
     expect(typeof transport.acquire).toBe('function');
+    expect(warnings).toEqual([expect.stringContaining('on the USB phone ABC123, ')]);
     // Reading is all it does: nothing is attached, bound or changed before hosting serves.
     expect(
       host.calls.filter((call) => ['attach', 'bind', 'detach', 'unbind'].includes(call[0])),
@@ -237,6 +214,7 @@ describe('a USB assignment', () => {
   it('refuses when usbipd-win is missing, naming the fix', async () => {
     host.missing = true;
     await expect(optInUsb()).rejects.toThrow(/usbipd-win is not installed.*winget/s);
+    expect(warnings).toEqual([]);
   });
 
   it.each([
@@ -262,11 +240,12 @@ describe('a USB assignment', () => {
       const refusal = expect(optInUsb()).rejects;
       await refusal.toThrow(detail);
       await expect(optInUsb()).rejects.toThrow(setup);
+      expect(warnings).toEqual([]);
     },
   );
 
   it('says it needs an elevated terminal when the firewall rules cannot be read, not that they are too wide', async () => {
-    const attempt = optInUsb(true, true);
+    const attempt = optInUsb(true);
     await expect(attempt).rejects.toThrow(/access was denied.*elevated/s);
     await expect(attempt).rejects.not.toThrow(/not confirmed to be limited|android-setup/);
   });
@@ -278,11 +257,10 @@ describe('a USB assignment', () => {
         isolationName: 'test',
         network: { adapterAlias: 'vEthernet (susentorno-test-internal)', address: '192.168.67.1' },
         homedir: 'C:\\Users\\me',
-        phoneOffline: true,
       },
       {
         exec: { run: async () => ({ exitCode: 0, stdout: JSON.stringify(rules) }) },
-        ask: undefined,
+        warn,
         docker,
         usb: createUsbipd((args) => host.run(args)),
         interfaces: {},

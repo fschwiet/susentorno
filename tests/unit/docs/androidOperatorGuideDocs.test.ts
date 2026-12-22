@@ -31,7 +31,7 @@ describe('setup-android.md matches the Android commands', () => {
         expect(guide, `${name} ${option.long}`).toContain(`${option.long}`);
       }
     }
-    for (const flag of ['--android', '--android-phone-offline', '--no-forward']) {
+    for (const flag of ['--android', '--no-forward']) {
       expect(command('run-hosting').options.map((o) => o.long)).toContain(flag);
       expect(guide, flag).toContain(`\`${flag}`);
     }
@@ -47,8 +47,6 @@ describe('setup-android.md matches the Android commands', () => {
   // Fragments the guide paraphrases, or that complete a message the guide cuts short.
   const SOURCE_ONLY = new Set<string>([
     '[1000, 5000, 15_000, 30_000, 60_000]',
-    'is offline, and there is no terminal to ask at. ',
-    'Take it offline, then start again, ',
     'to repair it.',
     'If another Windows program ',
     'Stop it with',
@@ -76,10 +74,9 @@ describe('setup-android.md matches the Android commands', () => {
     ['src/android/usbipd.ts', 'could not be read because access was denied'],
     ['src/android/adbOptIn.ts', 'Start run-hosting from an elevated (Administrator) terminal.'],
     ['src/android/adbOptIn.ts', 'to narrow it, or remove the wider rules in Windows Firewall.'],
-    ['src/android/adbOptIn.ts', 'is offline, and there is no terminal to ask at. '],
-    ['src/android/adbOptIn.ts', 'Take it offline, then pass --android-phone-offline.'],
-    ['src/android/adbOptIn.ts', 'Take it offline, then start again, '],
-    ['src/android/adbOptIn.ts', 'Is it offline, with Wi-Fi and mobile data off, and will it stay offline for this run? [y/N]'],
+    ['src/android/adbOptIn.ts', 'guests will be able to run commands on the '],
+    ['src/android/adbOptIn.ts', 'and its own network is outside network policy. '],
+    ['src/android/adbOptIn.ts', 'Keep it offline, with Wi-Fi and mobile data off, for this run.'],
     ['src/android/adbOptIn.ts', 'to repair it.'],
     ['src/android/assignment.ts', "Run 'susentorno android-setup --clear"],
     ['src/commands/runHosting.ts', '--android cannot be combined with --no-forward'],

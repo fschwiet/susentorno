@@ -1,5 +1,4 @@
 import { networkInterfaces } from 'node:os';
-import { PromptEndedError } from '../cliPrompt';
 import type { EnvPaths } from '../envPaths';
 import type { PowerShellExec } from '../guestSetup/powerShellExec';
 import { queryAdbFirewallRule } from '../hostNetwork/adbFirewallRule';
@@ -39,14 +38,12 @@ export interface AdbOptInOptions {
   /** The Internal switch this run serves. */
   network: { adapterAlias: string; address: string };
   homedir: string;
-  /** The operator has already confirmed, with the flag, that the device is offline. */
-  phoneOffline: boolean;
 }
 
 export interface AdbOptInDeps {
   exec: PowerShellExec;
-  /** Absent when there is no terminal to ask at. */
-  ask: ((question: string) => Promise<string>) | undefined;
+  /** Told of the device's own network once nothing refuses the opt-in. */
+  warn: (message: string) => void;
   /** Where the ADB image is looked for. Defaults to this host's Docker. */
   docker?: DockerCli;
   /** The only way a USB assignment reaches usbipd-win. Defaults to this host's. */
@@ -62,14 +59,14 @@ export interface AdbOptIn {
 
 /**
  * Decides whether this run may serve ADB: checks everything the operator has to set up
- * first, then asks for the offline confirmation. Throws AdbOptInError, naming the fix,
- * for anything that must stop hosting from starting. Changes nothing.
+ * first, then warns that the device must stay offline. Throws AdbOptInError, naming the
+ * fix, for anything that must stop hosting from starting. Changes nothing.
  */
 export async function confirmAdbOptIn(
-  { paths, isolationName, network, homedir, phoneOffline }: AdbOptInOptions,
+  { paths, isolationName, network, homedir }: AdbOptInOptions,
   {
     exec,
-    ask,
+    warn,
     docker = realDockerCli,
     usb = createUsbipd(realUsbipdRun),
     interfaces,
@@ -84,7 +81,6 @@ export async function confirmAdbOptIn(
       `--android needs an assigned device, and none is saved for this host network. Run ${setup} first.`,
     );
   }
-  const device = describeAssignedDevice(assignment.device);
   const transport = await createTransport(
     paths,
     assignment.device,
@@ -92,13 +88,6 @@ export async function confirmAdbOptIn(
     { exec, usb, docker, interfaces },
     setup,
   );
-  if (!phoneOffline && !ask) {
-    throw new AdbOptInError(
-      `--android needs confirmation that the ${device} is offline, and there is no terminal to ask at. ` +
-        'Take it offline, then pass --android-phone-offline.',
-    );
-  }
-
   const { adbRuleName } = resolveHostNetworkNames(isolationName);
   const rule = await queryAdbFirewallRule(exec, {
     ruleName: adbRuleName,
@@ -126,12 +115,11 @@ export async function confirmAdbOptIn(
     });
   }
 
-  if (!phoneOffline && !(await confirmOffline(ask!, device))) {
-    throw new AdbOptInError(
-      `not confirmed that the ${device} is offline. Take it offline, then start again, ` +
-        'or start without --android.',
-    );
-  }
+  warn(
+    `WARNING — guests will be able to run commands on the ${describeAssignedDevice(assignment.device)}, ` +
+      'and its own network is outside network policy. ' +
+      'Keep it offline, with Wi-Fi and mobile data off, for this run.',
+  );
   return { assignment, transport };
 }
 
@@ -204,20 +192,4 @@ async function createTransport(
     record: attachmentRecordFor(paths, isolationName),
     heldElsewhere: (serial) => isPhoneHeldElsewhere(paths, isolationName, serial, docker),
   });
-}
-
-async function confirmOffline(
-  ask: (question: string) => Promise<string>,
-  device: string,
-): Promise<boolean> {
-  try {
-    const answer = await ask(
-      `Guests will be able to run commands on the ${device}, and its own network is outside network policy. ` +
-        'Is it offline, with Wi-Fi and mobile data off, and will it stay offline for this run? [y/N]',
-    );
-    return /^y(es)?$/i.test(answer);
-  } catch (error) {
-    if (error instanceof PromptEndedError) return false;
-    throw error;
-  }
 }
