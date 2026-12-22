@@ -408,21 +408,23 @@ describe('proxy stack access logging', () => {
       socket.on('close', () => resolve());
     });
 
-    const markers = ['CFGM|term|', 'CFGM|pass|', 'CFGM|http|', 'CFGM|deny443|'];
+    // Earlier tests leave their own lines in this log, deny443 among them, so wait
+    // for this test's blocked name rather than for any deny443 line.
+    const blockedLine = /CFGM\|deny443\|[^|]*\|blocked\.example\.com\|/;
+    const markers = ['CFGM|term|', 'CFGM|pass|', 'CFGM|http|'];
     const deadline = Date.now() + 10000;
     let logs = '';
     // Access logs flush on connection close; poll until all markers are present.
     while (Date.now() < deadline) {
       logs = await readEnvoyLogs();
-      if (markers.every((m) => logs.includes(m))) break;
+      if (markers.every((m) => logs.includes(m)) && blockedLine.test(logs)) break;
       await new Promise((resolve) => setTimeout(resolve, 500));
     }
 
     for (const marker of markers) {
       expect(logs).toContain(marker);
     }
-    expect(logs).toContain('CFGM|deny443|2026'.slice(0, 12)); // deny443 line present
-    expect(logs).toMatch(/CFGM\|deny443\|[^|]*\|blocked\.example\.com\|/);
+    expect(logs).toMatch(blockedLine);
   });
 
   it('truncates auth-candidate header values to 12 chars in the cand access log', async () => {
