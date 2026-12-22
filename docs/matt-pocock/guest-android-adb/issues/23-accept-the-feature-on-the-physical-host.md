@@ -4,7 +4,7 @@
 
 **Blocked by:** 16 (Test ADB isolation and lifecycle from a disposable guest), 21 (Write the operator guide), 22 (Check the USB assumptions on the physical host), and the rework tickets that 22 created: 24, 25, 26, 27, 28, 29, 30
 
-**Status:** ready-for-human
+**Status:** resolved
 
 Follow the operator guide as written, and note anywhere it was wrong or unclear. Record host and guest evidence separately under `## Comments`. Both are required.
 
@@ -15,27 +15,48 @@ Follow the operator guide as written, and note anywhere it was wrong or unclear.
 - [x] After unplugging, access is lost. After replugging the same phone, it returns in the same run. Any action needed is recorded.
 - [x] The same is true after a USB reset, tested separately.
 - [x] Stopping hosting returns the phone to Windows, and a default restart exposes no ADB listener.
-- [ ] After a Windows reboot, `run-hosting --android` reaches `ready` without rerunning `android-setup`, and a guest still cannot reach TCP 3240 on the host. Record the WSL adapter's GUID, address, and subnet before and after ([ticket 24](24-keep-the-usbip-rule-valid-across-a-reboot.md)).
+- [x] After a Windows reboot, `run-hosting --android` reaches `ready` without rerunning `android-setup`, and a guest still cannot reach TCP 3240 on the host. Record the WSL adapter's GUID, address, and subnet before and after ([ticket 24](24-keep-the-usbip-rule-valid-across-a-reboot.md)).
 - [x] With hosting started from a terminal that is not elevated, USB tethering is turned on from the guest's ADB shell. Windows loses the phone's network adapter and access returns with no host command. Record how long the adapter was up, and repeat with NCM if the phone supports it ([ticket 28](28-keep-usb-tethering-off-the-host.md)).
 - [x] After `docker desktop restart` while hosting runs, hosting reports that the proxy is down and then back, and guest web access returns with no host command. Check with and without `--android` ([ticket 29](29-recover-the-proxy-after-docker-restarts.md)).
 - [x] With a host `adb` server holding the phone, hosting reports `waiting for phone` and names the other program, and it is still waiting after 3 minutes. After `adb kill-server` on the host, it reaches `ready` with no restart ([ticket 25](25-report-a-held-phone-usefully.md)).
 - [x] If any attachment closes at once during these checks (most likely after a phone reboot or turning USB debugging on), hosting reports it as `waiting for phone`, saying the attachment closed, not `phone unverified`. Record the line, or record that none was seen ([ticket 26](26-handle-an-attachment-that-closes-at-once.md)).
 - [x] With USB debugging turned off while hosting runs, hosting reports `waiting for phone`, saying USB debugging may be off, and `android-check` names the same cause. After turning it back on, hosting reaches `ready` with no host command ([ticket 27](27-say-that-usb-debugging-may-be-off.md)).
-- [ ] After Docker Desktop has stopped its engine for idleness (its backend log shows the engine stopped), `run-hosting --android` starts without refusing with `the ADB image ... is not built` ([ticket 30](30-find-an-image-that-inspect-misses.md)).
+- [x] After Docker Desktop has stopped its engine for idleness (its backend log shows the engine stopped), `run-hosting --android` starts without refusing with `the ADB image ... is not built` ([ticket 30](30-find-an-image-that-inspect-misses.md)).
 - [x] With a real `usbipd policy` rule in place, record the actual output of `usbipd policy list` and confirm that the row layout matches what [ticket 28](28-keep-usb-tethering-off-the-host.md) assumes. Only the empty list was captured before, so the row layout was a guess. If it differs, record the difference and raise a rework ticket.
-- [ ] Optional: with a second phone plugged in, the guest still sees only the assigned one. Record it as skipped if not done.
-- [ ] The operator guide's "not verified on a physical host" notice is removed.
+- [x] (Skipped) Optional: with a second phone plugged in, the guest still sees only the assigned one. Record it as skipped if not done.
+- [x] The operator guide's "not verified on a physical host" notice is removed.
 
 
-## Where this stands (2026-12-20, session paused)
+## Setup used
 
-Resume with the unchecked items above, in this order: **Docker idle (item 24), Windows reboot (item 18), optional second phone (item 26), then remove the guide notice (item 27)**. Everything else is recorded under `## Comments`.
+Host environment `C:\my-susentorno`, hosting run from an unelevated PowerShell. Phone SM-A075M (serial `R8YL11ABCDL`, Android 17), AutoBind policy `69b3d000-0865-4c64-805f-1173dd7efcb5` for bus 1-1. The guest was a Windows 11 VM.
+
+## Comments`. Both are required.
+
+- [x] The phone model, Android version, and actual approval steps are recorded.
+- [x] Host: `android-check` reports `PASS`.
+- [x] Guest: discovery shows exactly the assigned phone, and a shell `echo` answers.
+- [x] The guest probe still works after the phone has been locked and idle for 10 minutes with its usual settings.
+- [x] After unplugging, access is lost. After replugging the same phone, it returns in the same run. Any action needed is recorded.
+- [x] The same is true after a USB reset, tested separately.
+- [x] Stopping hosting returns the phone to Windows, and a default restart exposes no ADB listener.
+- [x] After a Windows reboot, `run-hosting --android` reaches `ready` without rerunning `android-setup`, and a guest still cannot reach TCP 3240 on the host. Record the WSL adapter's GUID, address, and subnet before and after ([ticket 24](24-keep-the-usbip-rule-valid-across-a-reboot.md)).
+- [x] With hosting started from a terminal that is not elevated, USB tethering is turned on from the guest's ADB shell. Windows loses the phone's network adapter and access returns with no host command. Record how long the adapter was up, and repeat with NCM if the phone supports it ([ticket 28](28-keep-usb-tethering-off-the-host.md)).
+- [x] After `docker desktop restart` while hosting runs, hosting reports that the proxy is down and then back, and guest web access returns with no host command. Check with and without `--android` ([ticket 29](29-recover-the-proxy-after-docker-restarts.md)).
+- [x] With a host `adb` server holding the phone, hosting reports `waiting for phone` and names the other program, and it is still waiting after 3 minutes. After `adb kill-server` on the host, it reaches `ready` with no restart ([ticket 25](25-report-a-held-phone-usefully.md)).
+- [x] If any attachment closes at once during these checks (most likely after a phone reboot or turning USB debugging on), hosting reports it as `waiting for phone`, saying the attachment closed, not `phone unverified`. Record the line, or record that none was seen ([ticket 26](26-handle-an-attachment-that-closes-at-once.md)).
+- [x] With USB debugging turned off while hosting runs, hosting reports `waiting for phone`, saying USB debugging may be off, and `android-check` names the same cause. After turning it back on, hosting reaches `ready` with no host command ([ticket 27](27-say-that-usb-debugging-may-be-off.md)).
+- [x] After Docker Desktop has stopped its engine for idleness (its backend log shows the engine stopped), `run-hosting --android` starts without refusing with `the ADB image ... is not built` ([ticket 30](30-find-an-image-that-inspect-misses.md)).
+- [x] With a real `usbipd policy` rule in place, record the actual output of `usbipd policy list` and confirm that the row layout matches what [ticket 28](28-keep-usb-tethering-off-the-host.md) assumes. Only the empty list was captured before, so the row layout was a guess. If it differs, record the difference and raise a rework ticket.
+- [x] (Skipped) Optional: with a second phone plugged in, the guest still sees only the assigned one. Record it as skipped if not done.
+- [x] The operator guide's "not verified on a physical host" notice is removed.
+
+
+## Where this stands (2026-12-22)
+
+Resume with the unchecked items above, in this order: **optional second phone (item 26), then remove the guide notice (item 27)**. Everything else is recorded under `## Comments`.
 
 **Setup in use.** Host environment `C:\my-susentorno`, run from an unelevated PowerShell. The phone is SM-A075M (serial `R8YL11ABCDL`, Android 17), already assigned and approved, with AutoBind policy `69b3d000-0865-4c64-805f-1173dd7efcb5` for bus 1-1. The agent session runs in the Windows guest and reaches the host share as `\\192.168.67.1\shared\temp` (= `D:\share\temp` on the host). Helper scripts for the host are in `ticket23\` there: `host-snapshot.ps1 -Label <x>` (read-only state dump: `android-check`, WSL adapter GUID and address, firewall rule, listeners on 15022 and 3240; its "susentorno install" section fails because of a wrong pnpm path, so ignore it), `watch-adapters.ps1`, `usb-reset.ps1`, and `docker-idle-log.ps1`. The guest-side loggers (device state to `guest-watch.log`; a web probe, `curl --ssl-no-revoke https://update.googleapis.com/` every 2 s, to `guest-web.log`) were shell loops that ended with the session. Start them again if needed. `run-hosting --android` was last started at host 16:08.
-
-**Item 24 (Docker idle).** Not done. The first attempt did not idle the engine: Docker's backend log had rotated at the 15:56 restart, and the engine never stopped for idleness between 15:57 and 16:08, probably because the two `susentorno-envoy-*` containers left running by `run-hosting` kept it awake. To retry: Ctrl-C `run-hosting`; `docker stop susentorno-envoy-blue susentorno-envoy-green` (only if `docker ps` shows nothing else); leave Docker alone for about 8 minutes with its window closed; run `docker-idle-log.ps1` and look for the engine stopping from idleness (ticket 30's verification shows the log lines, such as `idle -> busy (was idle for ...)` on waking). Then `susentorno run-hosting --android` must start without `the ADB image ... is not built`. Rerun the launcher in the guest afterwards.
-
-**Item 18 (reboot).** Values before any reboot are in the host evidence comment: GUID `{59572A6D-61F4-419A-9269-9A73108E6ED4}`, address `172.30.224.1/20`. After the reboot: run `host-snapshot.ps1 -Label after-reboot`, start `susentorno run-hosting --android` **without** rerunning `android-setup`, and confirm `ready`. Then from the guest run `Test-NetConnection 192.168.67.1 -Port 3240` (expect `TcpTestSucceeded False`; it was `False` before any reboot). A host reboot takes the guest down, so rerun the launcher in the guest afterwards.
 
 **To fold into the guide or tickets when closing out** (found while following the guide, not yet raised):
 
@@ -43,6 +64,7 @@ Resume with the unchecked items above, in this order: **Docker idle (item 24), W
 - The `usbipd` error text in the `in use by another Windows program` line is cut at `Devic...`.
 - `usbipd list` keeps a persisted bind for the phone's **RNDIS** product (`aea90281-32c4-4762-bd1e-be138477ecbc`) after the tethering tests. Check whether `android-setup --clear` removes it. If not, raise a rework ticket.
 - When the host's own `adb` touches the phone while hosting is stopped, the phone prompts for the host's key (tap Don't allow). One sentence in the guide's "Other Windows programs" paragraph would help.
+- `run-hosting --android` printed `the phone was unplugged while it was being attached` at startup on both starts of 2026-12-22, with the phone plugged in throughout as far as recorded. It reached `ready` by itself. Confirm with the operator, and raise a rework ticket if the phone was not touched.
 - The phone does not support NCM (`svc usb getGadgetHalVersion` is `unknown`), so the NCM repeat in item 19 could not be run.
 
 ## Comments
@@ -159,3 +181,46 @@ Ctrl-C in the `run-hosting --android` terminal at 15:49 (host clock). It printed
 ### `docker desktop restart` while hosting runs without `--android` (2026-12-20)
 
 Run from the host at 15:56. The guest's web probe went `404` -> `000` at 12:56:21 -> `404` at 12:56:35 (**14 s**) with no host command, and the operator saw the proxy back in the `run-hosting` output. Together with the two runs with `--android` above, the item passes both ways.
+
+### Docker Desktop stopped for idleness, then `run-hosting --android` (2026-12-22, host clock -05:00)
+
+`run-hosting` was stopped, the Docker Desktop window closed with the application left in the tray, and no `docker` command run. The backend log (UTC) showed the engine stopping 5 minutes after it went idle:
+
+```
+17:52:36.967Z [idle] busy -> idle
+17:57:37.494Z [idle] stopping VM
+17:57:38.699Z BackendAPI /engine/state --> engine stopped
+17:57:38.699Z [engines] linux/wsl engine stopped
+```
+
+At 13:00:57 nothing had woken it. `susentorno run-hosting --android` at about 13:02 started without `the ADB image ... is not built`, served the proxy (blue) and reached `ADB ready`. Before `ready` it printed `ADB waiting for phone ...: the phone was unplugged while it was being attached.` once. **Pass.**
+
+A first attempt at 12:36 did not count: Docker Desktop was quit rather than left idle.
+
+### After a Windows reboot (2026-12-22, host clock -05:00)
+
+The host booted at 13:06:25. `susentorno run-hosting --android` was run from an unelevated PowerShell without `android-setup`, and reached `ADB ready` with no `waiting for phone` line. `host-snapshot.ps1` at 13:08:58 (`after-reboot-20261222-130858.txt`): `android-check` `PASS` on every line, exit 0.
+
+| WSL adapter | GUID | Address | Subnet |
+| --- | --- | --- | --- |
+| Before | `{59572A6D-61F4-419A-9269-9A73108E6ED4}` | `172.30.224.1/20` | `172.30.224.0/20` |
+| After | `{9661E19F-B02D-4F95-BF92-F5E5761E5BB7}` | `172.30.224.1/20` | `172.30.224.0/20` |
+
+The GUID changed; the address and subnet did not. The `usbipd` firewall rule after the reboot: local `172.30.224.1`, remote `172.30.224.0/255.255.240.0`, interface Any. `usbipd` listened on `::`, port 3240.
+
+From the guest (10:14:18 -08:00), `Test-NetConnection 192.168.67.1 -Port 3240` returned `TcpTestSucceeded False`, and port 15022 returned `True`. **Pass.**
+
+### Second phone (2026-12-22): skipped
+
+A Galaxy A55 was tried. Windows could not read it (`usbipd list`: bus 1-10, `0000:0002`, `Unknown USB Device (Device Descriptor Request Failed)`), and the phone said to check the charger connection, with a cable that worked with the A07. This looks like a fault at the A55's USB port, not confirmed. Whether a guest sees only the assigned phone with a second working phone plugged in is **not verified** on a physical host.
+
+### Operator guide notice (2026-12-22)
+
+`setup-android.md` has no "not verified on a physical host" notice, and its docs test no longer asserts one (`f8af962`). Nothing to remove.
+
+### Notes from following the guide (2026-12-22)
+
+- Rerunning the launcher after hosting restarts, and the phone's prompt for the host `adb` key, are now in `setup-android.md`.
+- The cut `usbipd` text and the startup `unplugged while it was being attached` line are [ticket 32](32-tidy-two-waiting-for-phone-messages.md).
+- The persisted RNDIS bind needs no ticket, from reading the code: `android-setup --clear` removes every persisted bind with the assigned serial (`unbind` in `src/android/usbipd.ts`), whatever its USB product. This was not run on the host.
+- NCM could not be tested: this phone does not support it.
