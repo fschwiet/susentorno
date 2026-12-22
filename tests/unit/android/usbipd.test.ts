@@ -566,7 +566,7 @@ describe('usbipd adapter: attaching and detaching the phone', () => {
     await expect(createUsbipd(run).attach('2-3')).rejects.toThrow('busy?[2J');
   });
 
-  it('recognizes a phone held by Windows, and quotes the error and warning but not the info lines', async () => {
+  it('recognizes a phone held by Windows, and quotes only the line naming the cause', async () => {
     const host = fakeUsbipd([{ ...PIXEL, PersistedGuid: GUID_A }]);
     host.attachExit = 1;
     host.attachOutput = HELD_ATTACH_OUTPUT;
@@ -576,11 +576,12 @@ describe('usbipd adapter: attaching and detaching the phone', () => {
     expect(error).toBeInstanceOf(UsbipdAttachError);
     const attach = error as UsbipdAttachError;
     expect(attach.heldByWindows).toBe(true);
-    for (const text of [attach.fact, attach.message]) {
-      expect(text).toContain('Device busy (exported)');
-      expect(text).toContain('appears to be used by Windows');
-      expect(text).not.toContain('Using WSL distribution');
-    }
+    expect(attach.fact).toBe(
+      'WSL usbip: error: Attach Request for 1-1 failed - Device busy (exported)',
+    );
+    expect(attach.message).toContain('Device busy (exported)');
+    expect(attach.message).toContain('appears to be used by Windows');
+    expect(attach.message).not.toContain('Using WSL distribution');
   });
 
   it('does not take another failed attach for a held phone, and quotes only its error line', async () => {
@@ -611,7 +612,7 @@ describe('usbipd adapter: attaching and detaching the phone', () => {
       .attach('2-3')
       .catch((caught: unknown) => caught)) as UsbipdAttachError;
     expect(error.fact).not.toMatch(/\p{Cc}/u);
-    expect(error.fact.length).toBeLessThan(500);
+    expect(error.fact!.length).toBeLessThan(500);
   });
 
   it('detaches the assigned phone by its bus ID in the current state, and no other device', async () => {

@@ -6,7 +6,7 @@
 
 **Category:** bug
 
-**Status:** ready-for-agent
+**Status:** ready-for-review
 
 Found in [ticket 23](23-accept-the-feature-on-the-physical-host.md), on the physical host.
 

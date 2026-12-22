@@ -93,6 +93,8 @@ describe('setup-android.md matches the Android commands', () => {
     ['src/android/adbService.ts', 'attaching the phone'],
     ['src/android/usbTransport.ts', 'the phone is in use by another Windows program'],
     ['src/android/usbTransport.ts', 'Close that program (a host adb.exe server'],
+    ['src/android/usbTransport.ts', 'Windows stopped listing the phone while it was being attached'],
+    ['src/android/usbTransport.ts', 'Hosting tries again by itself. Reconnect the phone if this keeps happening'],
     ['src/commands/androidSetup.ts', 'which an earlier run-hosting had left attached.'],
     ['src/android/usbTransport.ts', 'to share it again. Access then returns by itself'],
     ['src/android/usbTransport.ts', 'a running ADB container of another environment or host network holds it'],

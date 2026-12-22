@@ -417,20 +417,42 @@ const startThroughTransport = (transport: DeviceTransport): void => {
 describe('a phone held by another Windows program', () => {
   const USB_PHONE = { kind: 'usb', serial: '0A1B2C3D4E5F' } as const;
 
-  it('waits as an absent phone does, quoting usbipd and saying to close the program', async () => {
+  const BUSY_LINE = 'WSL usbip: error: Attach Request for 1-1 failed - Device busy (exported)';
+  const lines = HELD_ATTACH_OUTPUT.split('\n');
+  // As seen on a physical host: the two output streams join with no newline between them.
+  const runTogether = lines.filter((line) => line !== BUSY_LINE).join('\n') + BUSY_LINE;
+
+  it.each([
+    ['as captured', HELD_ATTACH_OUTPUT],
+    ['with its cause run on to another line', runTogether],
+    ['with another line run on to its cause', lines.join('')],
+  ])('waits as an absent phone does, quoting only the cause, %s', async (_case, output) => {
     const { usb, transport, record, isAttached } = usbPhone();
     usb.attachExit = 1;
-    usb.attachOutput = HELD_ATTACH_OUTPUT;
+    usb.attachOutput = output;
+    startThroughTransport(transport);
+    await start(USB_PHONE, transport);
+    expect(reports).toEqual([
+      'ADB waiting for phone (USB phone 0A1B2C3D4E5F): the phone is in use by another Windows ' +
+        `program: ${BUSY_LINE}. Close that program (a host adb.exe server, for example with ` +
+        '`adb kill-server`, Android Studio, or a phone manager). Access then returns by itself.',
+    ]);
+    expect(isAttached()).toBe(false);
+    expect(record.at(-1)).toBe('clear');
+  });
+
+  it('quotes nothing from usbipd when no line names the cause', async () => {
+    const { usb, transport } = usbPhone();
+    usb.attachExit = 1;
+    usb.attachOutput = lines.filter((line) => line !== BUSY_LINE).join('\n');
     startThroughTransport(transport);
     await start(USB_PHONE, transport);
     expect(states()).toEqual(['waiting for phone']);
-    expect(reports[0]).toContain('Device busy (exported)');
-    expect(reports[0]).toContain('appears to be used by Windows');
-    expect(reports[0]).toContain('adb kill-server');
-    expect(reports[0]).not.toContain('Using WSL distribution');
-    expect(reports[0]).not.toContain('service failed');
-    expect(isAttached()).toBe(false);
-    expect(record.at(-1)).toBe('clear');
+    expect(reports[0]).toContain(
+      'the phone is in use by another Windows program. Close that program',
+    );
+    expect(reports[0]).not.toContain('usbipd:');
+    expect(reports[0]).not.toContain('--force');
   });
 
   it('never stops however long it is held, and is ready by itself once it is let go', async () => {
@@ -499,6 +521,35 @@ describe('an attachment that closes at once', () => {
     await clock.advance(10_000);
     expect(states()).toEqual(['waiting for phone', 'ready']);
     expect(reports.join('\n')).not.toContain('service failed');
+  });
+});
+
+describe('a phone that Windows stops listing during an attach', () => {
+  it.each([
+    ['the attach fails', 1],
+    ['it is awaited on the Linux side', 0],
+  ])('says so when %s, then that no device is there, using no restart', async (_case, exit) => {
+    const { usb, transport, setAttached } = usbPhone();
+    usb.attachExit = exit;
+    const run = usb.run;
+    usb.run = async (args) => {
+      if (args[0] === 'attach') usb.devices = [];
+      const result = await run(args);
+      // And the Linux side never lists it.
+      if (args[0] === 'attach') setAttached(false);
+      return result;
+    };
+    startThroughTransport(transport);
+    await start({ kind: 'usb', serial: '0A1B2C3D4E5F' }, transport);
+    expect(reports).toEqual([
+      'ADB waiting for phone (USB phone 0A1B2C3D4E5F): Windows stopped listing the phone while ' +
+        'it was being attached. Hosting tries again by itself. Reconnect the phone if this keeps ' +
+        'happening.',
+    ]);
+
+    await clock.advance(5 * MINUTE);
+    expect(states()).toEqual(['waiting for phone', 'waiting for phone']);
+    expect(reports[1]).toContain('no connected USB device has the serial 0A1B2C3D4E5F');
   });
 });
 

@@ -58,12 +58,13 @@ class UsbipdDeviceError extends UsbipdError {
 }
 
 /**
- * `usbipd attach` failed. `fact` is what it said, reduced to its error and warning lines
- * (its `info` lines say nothing about why), and `message` adds what to try for the commands.
+ * `usbipd attach` failed. `fact` is what to quote of what it said: for a device Windows holds,
+ * only the line naming the cause, if there is one; otherwise its error and warning lines (its
+ * `info` lines say nothing about why). `message` has those lines and what to try for the commands.
  */
 export class UsbipdAttachError extends UsbipdError {
   constructor(
-    readonly fact: string,
+    readonly fact: string | undefined,
     /** Another Windows program has the device open, so Windows will not give it up. */
     readonly heldByWindows: boolean,
     message: string,
@@ -410,9 +411,10 @@ export function createUsbipd(run: UsbipdRun) {
       if (result.exitCode !== 0) {
         const text = result.stderr + result.stdout;
         const fact = attachFact(text);
+        const held = HELD_BY_WINDOWS.test(text);
         throw new UsbipdAttachError(
-          fact,
-          HELD_BY_WINDOWS.test(text),
+          held ? busyLine(result) : fact,
+          held,
           `usbipd could not attach bus ID ${busId} (exit ${result.exitCode}): ${fact}. ` +
             'If another Windows program has the phone open (an adb.exe server, Android Studio, ' +
             'a phone manager), close it.',
@@ -545,6 +547,17 @@ function attachFact(output: string): string {
     .filter((line) => /\b(?:error|warning): /.test(line))
     .map((line) => printable(line.trim(), 200));
   return lines.length > 0 ? lines.join('; ') : printable(output.trim(), 200);
+}
+
+/**
+ * The line that names why Windows kept the phone, if there is one. The streams, and the lines in
+ * them, can run together with no newline, so a line also starts where usbipd's prefixes do.
+ */
+function busyLine({ stderr, stdout }: UsbipdRunResult): string | undefined {
+  const line = `${stderr}\n${stdout}`
+    .split(/\r?\n|(?=WSL usbip: )|(?=usbipd: (?:info|warning|error): )/)
+    .find((candidate) => /Device busy/i.test(candidate));
+  return line === undefined ? undefined : printable(line.trim(), 200);
 }
 
 function warningLines(stderr: string): string[] {

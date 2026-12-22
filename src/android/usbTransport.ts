@@ -118,7 +118,7 @@ export function createUsbTransport({
             'there now cannot be shown to be the assigned phone',
         );
       }
-      if (attachedBusId !== undefined) await throwIfClosedOrUnplugged(attachedBusId);
+      if (attachedBusId !== undefined) await throwIfClosedOrGone(attachedBusId);
       if (attempt >= APPEAR_ATTEMPTS) {
         throw new DeviceUnverifiedError(
           'the phone was attached, but no device with the assigned serial appeared on the Linux side. ' +
@@ -130,24 +130,32 @@ export function createUsbTransport({
   }
 
   /**
+   * The serial gone from Windows during an attach. A single reading cannot tell an unplug from
+   * a phone Windows briefly stops listing, so this says only what was seen. If it really is
+   * unplugged, the next try says no connected device has the serial.
+   */
+  const serialGone = (options?: { cause: unknown }): DeviceUnavailableError =>
+    new DeviceUnavailableError('Windows stopped listing the phone while it was being attached', {
+      ...options,
+      action: 'Hosting tries again by itself. Reconnect the phone if this keeps happening',
+    });
+
+  /**
    * While waiting for the device to appear: an attachment that closed as soon as it was made
    * leaves Windows showing the serial plugged in but not attached, and nothing attached at the
    * bus ID. That is not a device that may be another phone. A serial that is gone from Windows
-   * is an unplug even if something else is attached at the bus ID. Anything attached there
+   * is reported as that even if something else is attached at the bus ID. Anything attached there
    * while the serial is plugged in, or a state that cannot be read, is left to the usual
    * mismatch result.
    */
-  async function throwIfClosedOrUnplugged(busId: string): Promise<void> {
+  async function throwIfClosedOrGone(busId: string): Promise<void> {
     let seen: Awaited<ReturnType<Usbipd['observeAttachment']>>;
     try {
       seen = await usb.observeAttachment(serial, busId);
     } catch {
       return;
     }
-    // The serial gone from Windows is an unplug, whatever else is attached at the bus ID.
-    if (!seen.plugged) {
-      throw new DeviceUnavailableError('the phone was unplugged while it was being attached');
-    }
+    if (!seen.plugged) throw serialGone();
     if (seen.busIdAttached) return;
     if (!seen.serialAttached) {
       throw new DeviceUnavailableError(
@@ -193,14 +201,9 @@ export function createUsbTransport({
           await usb.attach(target.busId);
           busId = target.busId;
         } catch (error) {
-          // Unplugged meanwhile is absence, and a phone another Windows program has open waits
-          // for that program. Anything else is a fault.
-          if (!(await isStillConnected(usb, serial))) {
-            throw new DeviceUnavailableError(
-              `the phone was unplugged while it was being attached`,
-              { cause: error },
-            );
-          }
+          // Gone from Windows meanwhile is absence, and a phone another Windows program has open
+          // waits for that program. Anything else is a fault.
+          if (!(await isStillConnected(usb, serial))) throw serialGone({ cause: error });
           if (error instanceof UsbipdAttachError) {
             if (error.notShared) {
               // Tethering is the likeliest cause: the phone came back as another USB product that
@@ -218,8 +221,9 @@ export function createUsbTransport({
               );
             }
             if (error.heldByWindows) {
+              const cause = error.fact === undefined ? '' : `: ${error.fact}`;
               throw new DeviceUnavailableError(
-                `the phone is in use by another Windows program: ${error.fact}`,
+                `the phone is in use by another Windows program${cause}`,
                 {
                   cause: error,
                   action:

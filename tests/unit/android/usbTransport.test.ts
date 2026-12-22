@@ -294,7 +294,7 @@ describe('attaching and verifying the assigned phone', () => {
       expect(error).toBeInstanceOf(DeviceUnverifiedError);
     });
 
-    it('the serial vanishing while another device is attached at its bus ID is still an unplug, and both are detached', async () => {
+    it('the serial vanishing while another device is attached at its bus ID is still the serial gone, and both are detached', async () => {
       const { world, transport } = setup();
       const inner = world.usb.run;
       world.usb.run = async (args) => {
@@ -312,16 +312,14 @@ describe('attaching and verifying the assigned phone', () => {
       };
       world.onAttach = [];
       const error = await failure(transport.acquire());
-      expect(error).toBeInstanceOf(DeviceUnavailableError);
-      expect(error).not.toBeInstanceOf(DeviceUnverifiedError);
-      expect(error.message).toMatch(/unplugged/);
+      expectSerialGone(error);
       expect(world.events.at(-1)).toBe('detach 2-3');
       expect(world.usb.devices[0].ClientIPAddress).toBeNull();
       expect(world.record.at(-1)).toBe('clear');
       expect(world.grants).toEqual([]);
     });
 
-    it('the serial vanishing from Windows during the wait is an unplug', async () => {
+    it('says so when the serial vanishes from Windows while it is awaited on the Linux side', async () => {
       const { world, transport } = setup();
       const inner = world.usb.run;
       world.usb.run = async (args) => {
@@ -330,10 +328,7 @@ describe('attaching and verifying the assigned phone', () => {
         return result;
       };
       world.onAttach = [];
-      const error = await failure(transport.acquire());
-      expect(error).toBeInstanceOf(DeviceUnavailableError);
-      expect(error).not.toBeInstanceOf(DeviceUnverifiedError);
-      expect(error.message).toMatch(/unplugged/);
+      expectSerialGone(await failure(transport.acquire()));
     });
   });
 
@@ -431,6 +426,16 @@ describe('attaching and verifying the assigned phone', () => {
     });
   });
 
+  /** Windows stopped listing the serial, which does not show that anyone unplugged it. */
+  function expectSerialGone(error: Error): void {
+    expect(error).toBeInstanceOf(DeviceUnavailableError);
+    expect(error).not.toBeInstanceOf(DeviceUnverifiedError);
+    expect(error.message).toBe('Windows stopped listing the phone while it was being attached');
+    expect((error as DeviceUnavailableError).action).toBe(
+      'Hosting tries again by itself. Reconnect the phone if this keeps happening',
+    );
+  }
+
   describe('is absent, which is not a fault', () => {
     it('reports an unplugged phone as unavailable and starts nothing', async () => {
       const { world, transport } = setup([]);
@@ -474,7 +479,7 @@ describe('attaching and verifying the assigned phone', () => {
       }
     });
 
-    it('a phone that was unplugged while it was being attached', async () => {
+    it('says Windows stopped listing a phone that vanished as its attach failed', async () => {
       const { world, transport } = setup();
       world.usb.attachExit = 1;
       const inner = world.usb.run;
@@ -482,7 +487,7 @@ describe('attaching and verifying the assigned phone', () => {
         if (args[0] === 'attach') world.usb.devices = [];
         return inner(args);
       };
-      expect(await failure(transport.acquire())).toBeInstanceOf(DeviceUnavailableError);
+      expectSerialGone(await failure(transport.acquire()));
     });
   });
 
@@ -496,7 +501,7 @@ describe('attaching and verifying the assigned phone', () => {
       expect(error).not.toBeInstanceOf(DeviceUnverifiedError);
       expect(error.message).toContain('in use by another Windows program');
       expect(error.message).toContain('Device busy (exported)');
-      expect(error.message).toContain('appears to be used by Windows');
+      expect(error.message).not.toContain('appears to be used by Windows');
       expect(error.message).not.toContain('Using WSL distribution');
       expect(error.action).toContain('adb kill-server');
       expect(error.action).toContain('Access then returns by itself');
@@ -512,7 +517,7 @@ describe('attaching and verifying the assigned phone', () => {
       expect(world.record).toEqual([`save ${SERIAL}`, 'clear']);
     });
 
-    it('is still reported as unplugged when the phone has gone meanwhile', async () => {
+    it('is not reported as held when the phone has gone meanwhile', async () => {
       const { world, transport } = setup();
       world.usb.attachExit = 1;
       world.usb.attachOutput = HELD_ATTACH_OUTPUT;
@@ -521,9 +526,7 @@ describe('attaching and verifying the assigned phone', () => {
         if (args[0] === 'attach') world.usb.devices = [];
         return inner(args);
       };
-      const error = await failure(transport.acquire());
-      expect(error).toBeInstanceOf(DeviceUnavailableError);
-      expect(error.message).toContain('unplugged while it was being attached');
+      expectSerialGone(await failure(transport.acquire()));
     });
   });
 
