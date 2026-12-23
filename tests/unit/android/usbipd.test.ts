@@ -566,6 +566,18 @@ describe('usbipd adapter: attaching and detaching the phone', () => {
     await expect(createUsbipd(run).attach('2-3')).rejects.toThrow('busy?[2J');
   });
 
+  it('keeps the two output streams of a failed attach on separate lines', async () => {
+    // execa strips each stream's final newline.
+    const run = async () => ({
+      exitCode: 1,
+      stderr: 'usbipd: error: Failed to attach.',
+      stdout: 'WSL usbip: error: tcp connect',
+    });
+    await expect(createUsbipd(run).attach('2-3')).rejects.toThrow(
+      'usbipd: error: Failed to attach.; WSL usbip: error: tcp connect',
+    );
+  });
+
   it('recognizes a phone held by Windows, and quotes only the line naming the cause', async () => {
     const host = fakeUsbipd([{ ...PIXEL, PersistedGuid: GUID_A }]);
     host.attachExit = 1;

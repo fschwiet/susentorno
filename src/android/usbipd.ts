@@ -409,7 +409,8 @@ export function createUsbipd(run: UsbipdRun) {
       requireBusId(busId);
       const result = await call(['attach', '--wsl', '--busid', busId]);
       if (result.exitCode !== 0) {
-        const text = result.stderr + result.stdout;
+        // execa strips each stream's final newline, so the two need one between them.
+        const text = `${result.stderr}\n${result.stdout}`;
         const fact = attachFact(text);
         const held = HELD_BY_WINDOWS.test(text);
         throw new UsbipdAttachError(
