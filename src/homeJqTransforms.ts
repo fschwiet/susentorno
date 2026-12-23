@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { spawnSync } from 'node:child_process';
+import { isDeepStrictEqual } from 'node:util';
 import { parse } from 'yaml';
 import { writeFileAtomic } from './writeFileAtomic';
 
@@ -189,4 +190,103 @@ export function previewTransforms(opts: { dir: string; runJq?: JqRunner }): Prev
     }
     return { ...base, output: r.stdout.trim() };
   });
+}
+
+export type IdempotenceResult =
+  // `unchanged` shows nothing was found, not that the transforms are idempotent.
+  | { status: 'unchanged' }
+  | { status: 'changed' }
+  | { status: 'first-application-failed' }
+  | { status: 'second-application-failed'; error: string };
+
+/**
+ * Applies a chain of transforms to `input`, then applies it again to that result,
+ * entirely in memory, and compares the two results as parsed JSON.
+ */
+export function checkIdempotence(opts: {
+  transformPaths: string[];
+  input: string;
+  runJq?: JqRunner;
+}): IdempotenceResult {
+  const runJq = opts.runJq ?? defaultJqRunner;
+  const applyChain = (input: string): { output: string } | { error: string } => {
+    let output = input;
+    for (const transformPath of opts.transformPaths) {
+      const r = runJq(transformPath, output);
+      if (r.code !== 0) return { error: r.stderr.trim() || `jq exited ${r.code}` };
+      output = r.stdout;
+    }
+    return { output };
+  };
+  const first = applyChain(opts.input);
+  if ('error' in first) return { status: 'first-application-failed' };
+  const second = applyChain(first.output);
+  if ('error' in second) return { status: 'second-application-failed', error: second.error };
+  return { status: sameJson(first.output, second.output) ? 'unchanged' : 'changed' };
+}
+
+// Key order and formatting are ignored. Output that is not a single JSON value
+// (a transform can emit none, or several) is compared as text.
+function sameJson(a: string, b: string): boolean {
+  try {
+    return isDeepStrictEqual(JSON.parse(a), JSON.parse(b));
+  } catch {
+    return a === b;
+  }
+}
+
+export interface IdempotenceWarning {
+  targets: { target: string; platforms: Platform[] }[];
+  transforms: string[];
+  // Set when the second application failed rather than changed the result.
+  error?: string;
+}
+
+/**
+ * Checks every chain in the manifest starting from `{}`. A chain is every entry
+ * for one target string on one platform, in manifest order. A target holding a
+ * transform in `skipTransforms` is not checked.
+ */
+export function checkManifestIdempotence(opts: {
+  dir: string;
+  skipTransforms?: Set<string>;
+  runJq?: JqRunner;
+}): IdempotenceWarning[] {
+  const entries = loadManifest(opts.dir);
+  const found: (IdempotenceWarning & { chain: string })[] = [];
+  for (const platform of ['linux', 'windows'] as const) {
+    for (const target of new Set(entries.flatMap((e) => e[platform] ?? []))) {
+      const chain = entries.filter((e) => e[platform] === target);
+      const transforms = chain.map((e) => e.transform);
+      if (transforms.some((t) => opts.skipTransforms?.has(t))) continue;
+      const result = checkIdempotence({
+        transformPaths: transforms.map((t) => join(opts.dir, t)),
+        input: '{}',
+        runJq: opts.runJq,
+      });
+      if (result.status !== 'changed' && result.status !== 'second-application-failed') continue;
+
+      // Linux and Windows share a problem when the same transforms fail on the
+      // same target string, or when the very same manifest entries form both chains.
+      const chainId = chain.map((e) => entries.indexOf(e)).join(',');
+      const shared = found.find(
+        (w) =>
+          w.transforms.join('\n') === transforms.join('\n') &&
+          (w.chain === chainId || w.targets.some((t) => t.target === target)),
+      );
+      if (!shared) {
+        found.push({
+          chain: chainId,
+          targets: [{ target, platforms: [platform] }],
+          transforms,
+          ...(result.status === 'second-application-failed' && { error: result.error }),
+        });
+        continue;
+      }
+      const sameTarget = shared.targets.find((t) => t.target === target);
+      if (sameTarget) sameTarget.platforms.push(platform);
+      else shared.targets.push({ target, platforms: [platform] });
+    }
+  }
+  return found.map(({ targets, transforms, error }) => ({ targets, transforms, error }));
 }

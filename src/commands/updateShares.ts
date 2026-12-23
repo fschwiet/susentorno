@@ -4,11 +4,25 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Command } from 'commander';
 import { requireEnvPathsOrExit } from '../envPaths';
-import { previewTransforms } from '../homeJqTransforms';
+import {
+  checkManifestIdempotence,
+  previewTransforms,
+  type IdempotenceWarning,
+} from '../homeJqTransforms';
 import { planAllPhases, executePlans, type PhasePlan, type GeneratedScript } from '../weaveShares';
 import { templatesDir } from '../templates';
 import { readMcpServers } from '../mcpServers';
 import { generateMcpPostScript } from '../mcpPostScript';
+
+function formatIdempotenceWarning({ targets, transforms, error }: IdempotenceWarning): string {
+  const where = targets.map((t) => `${t.target} (${t.platforms.join(', ')})`).join(', ');
+  const chain = transforms.join(', ');
+  return error === undefined
+    ? `\nupdate-shares: warning: home settings transforms are not idempotent for ${where}: ${chain}. ` +
+        'Replay will apply them again and change the result.'
+    : `\nupdate-shares: warning: the second application failed for ${where}: ${chain}. ` +
+        `Replay will apply them again. jq: ${error}`;
+}
 
 interface UpdateSharesOptions {
   dryRun: boolean;
@@ -53,6 +67,15 @@ export function registerUpdateShares(program: Command): void {
         } else {
           console.log(`  {} -> ${p.output}`);
         }
+      }
+
+      // Advisory only: it never changes the exit code or what is copied.
+      const failed = new Set(previews.filter((p) => p.error).map((p) => p.transform));
+      for (const warning of checkManifestIdempotence({
+        dir: paths.homeJqTransforms,
+        skipTransforms: failed,
+      })) {
+        console.error(formatIdempotenceWarning(warning));
       }
 
       if (hasError) {
