@@ -12,10 +12,16 @@ Tests are split across the `unit`, `cli`, `host-network`, `proxy-stack`, and `gu
 
 Issues, specs, and wayfinder maps live as markdown files under `docs/matt-pocock/`. See `docs/agents/issue-tracker.md`.
 
+Once a feature is built and all its tickets are resolved, its files under `docs/matt-pocock/` are historical records. Don't rely on them, reference them from code or docs, or update them. Rely on the code, `GLOSSARY.md` and `docs/adr/` instead.
+
 ### Triage labels
 
 The five canonical triage roles, used verbatim as `Status:` values. See `docs/agents/triage-labels.md`.
 
 ### Domain docs
 
-Single-context: `CONTEXT.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+
+### Coding standards
+
+Record every coding standard in `CODING_STANDARDS.md`, not here. Code review enforces it.

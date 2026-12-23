@@ -2,7 +2,7 @@
 
 susentorno's automated tests are divided into five tiers: `unit`, `cli`, `host-network`, `proxy-stack`, and `guest`. Each tier is named for the **highest observable interface it crosses**—its test surface—not for its size or importance. This makes both test placement and runtime prerequisites predictable.
 
-The tier names use the project's domain vocabulary (see [CONTEXT.md](CONTEXT.md)). In particular, `guest` names the domain actor whose behavior is observed, not the virtualization mechanism used by the harness.
+The tier names use the project's domain vocabulary (see [GLOSSARY.md](GLOSSARY.md)). In particular, `guest` names the domain actor whose behavior is observed, not the virtualization mechanism used by the harness.
 
 | Tier | Package command | Directory | Vitest config | Observable surface |
 | --- | --- | --- | --- | --- |

@@ -6,7 +6,7 @@ Complete [setup-machine.md](setup-machine.md), [setup-environment.md](setup-envi
 
 ## How it works, and what it grants
 
-`run-hosting` can run an **ADB service** for one **assigned phone**. The ADB server runs in a dedicated Docker container on the host with no network. The guest reaches it through an SSH tunnel to a listener inside `run-hosting`, on the Internal-switch host address, port `15022`. The tunnel can reach that server and nothing else. The reasoning is in [ADR 0034](docs/adr/0034-adb-through-a-dedicated-ssh-listener.md), and the terms are in [CONTEXT.md](CONTEXT.md#android-access).
+`run-hosting` can run an **ADB service** for one **assigned phone**. The ADB server runs in a dedicated Docker container on the host with no network. The guest reaches it through an SSH tunnel to a listener inside `run-hosting`, on the Internal-switch host address, port `15022`. The tunnel can reach that server and nothing else. The reasoning is in [ADR 0034](docs/adr/0034-adb-through-a-dedicated-ssh-listener.md), and the terms are in [GLOSSARY.md](GLOSSARY.md#android-access).
 
 Three things to understand before you start:
 
