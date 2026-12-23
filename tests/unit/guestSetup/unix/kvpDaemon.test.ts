@@ -19,7 +19,9 @@ describe('ensureKvpDaemon', () => {
       },
     };
     await ensureKvpDaemon(remoteExec);
-    expect(calls).toEqual([`sudo apt-get install -y '${KVP_DAEMON_PACKAGE}'`]);
+    expect(calls).toEqual([
+      `sudo apt-get update && sudo apt-get install -y '${KVP_DAEMON_PACKAGE}'`,
+    ]);
   });
 
   it('reports the step before running it', async () => {
@@ -35,7 +37,9 @@ describe('ensureKvpDaemon', () => {
     };
     await ensureKvpDaemon(remoteExec, (message) => events.push(`step:${message}`));
     expect(events[0]).toBe(`step:install ${KVP_DAEMON_PACKAGE}`);
-    expect(events[1]).toBe(`run:sudo apt-get install -y '${KVP_DAEMON_PACKAGE}'`);
+    expect(events[1]).toBe(
+      `run:sudo apt-get update && sudo apt-get install -y '${KVP_DAEMON_PACKAGE}'`,
+    );
   });
 
   it('throws EnsureKvpDaemonError on a non-zero exit', async () => {

@@ -36,7 +36,12 @@ async function runStep(
 export async function mountShare(remoteExec: RemoteExec, opts: MountShareOptions): Promise<void> {
   const onStep = opts.onStep ?? (() => {});
 
-  await runStep(remoteExec, 'install cifs-utils', 'sudo apt-get install -y cifs-utils', onStep);
+  await runStep(
+    remoteExec,
+    'install cifs-utils',
+    'sudo apt-get update && sudo apt-get install -y cifs-utils',
+    onStep,
+  );
 
   const suffix = randomBytes(8).toString('hex');
   const localTempPath = join(tmpdir(), `susentorno-share-cred-${suffix}`);

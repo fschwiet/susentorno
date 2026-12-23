@@ -37,7 +37,7 @@ describe('mountShare', () => {
       hostIp: '172.28.128.1',
     });
 
-    expect(calls[0]).toBe('sudo apt-get install -y cifs-utils');
+    expect(calls[0]).toBe('sudo apt-get update && sudo apt-get install -y cifs-utils');
     expect(copiedFiles).toHaveLength(1);
     expect(
       calls.some(
@@ -87,7 +87,7 @@ describe('mountShare', () => {
         hostIp: '172.28.128.1',
       }),
     ).rejects.toThrow(MountShareError);
-    expect(calls).toEqual(['sudo apt-get install -y cifs-utils']); // nothing after the failure ran
+    expect(calls).toEqual(['sudo apt-get update && sudo apt-get install -y cifs-utils']); // nothing after the failure ran
   });
 
   it('stops if the credentials-file copy fails', async () => {

@@ -30,7 +30,7 @@ export async function ensureKvpDaemon(
   const step = onStep ?? (() => {});
   step(`install ${KVP_DAEMON_PACKAGE}`);
   const { exitCode } = await remoteExec.run(
-    `sudo apt-get install -y ${quoteForRemoteShell(KVP_DAEMON_PACKAGE)}`,
+    `sudo apt-get update && sudo apt-get install -y ${quoteForRemoteShell(KVP_DAEMON_PACKAGE)}`,
   );
   if (exitCode !== 0) throw new EnsureKvpDaemonError(exitCode);
 }
