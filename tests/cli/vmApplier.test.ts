@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { execa } from 'execa';
 import { fileURLToPath } from 'node:url';
 import {
@@ -151,6 +151,87 @@ describe('vm applier bundle', () => {
       }
     },
   );
+
+  describe.skipIf(!hasJq)('warning about transforms that are not idempotent (real jq)', () => {
+    const key = platform() === 'win32' ? 'windows' : 'linux';
+    let dir: string;
+    let out: string;
+    beforeEach(() => {
+      dir = mkdtempSync(join(tmpdir(), 'applier-'));
+      out = join(dir, 'out.json').replace(/\\/g, '/');
+    });
+    afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+    // Each program becomes one manifest entry, in order, for the target given.
+    const runApplier = (entries: [name: string, program: string, target?: string][]) => {
+      for (const [name, program] of entries) writeFileSync(join(dir, name), program);
+      writeFileSync(
+        join(dir, 'manifest.yaml'),
+        JSON.stringify(
+          entries.map(([name, , target]) => ({ transform: name, [key]: target ?? out })),
+        ),
+      );
+      return execa('node', [applierUbuntu, dir], { reject: false });
+    };
+    const settings = (): unknown => JSON.parse(readFileSync(out, 'utf8'));
+
+    it('warns when the real settings change on a second application, writing only one', async () => {
+      writeFileSync(out, JSON.stringify({ permissions: { allow: [] } }));
+
+      const { exitCode, stderr } = await runApplier([
+        ['add.jq', 'if .permissions then .permissions.allow += ["x"] else . end'],
+      ]);
+
+      expect(exitCode).toBe(0);
+      expect(stderr).toContain(`not idempotent for ${out}: add.jq.`);
+      expect(stderr).toContain('Replay will apply them again');
+      expect(settings()).toEqual({ permissions: { allow: ['x'] } });
+    });
+
+    it('prints nothing about idempotence for an idempotent transform', async () => {
+      const { exitCode, stdout, stderr } = await runApplier([['set.jq', '.x = 1']]);
+
+      expect(exitCode).toBe(0);
+      expect(stderr).toBe('');
+      expect(stdout).not.toContain('idempotent');
+    });
+
+    it('reports a failure that only the second application hits, with the jq message', async () => {
+      const { exitCode, stderr } = await runApplier([
+        ['once.jq', 'if .done then error("already done") else .done = true end'],
+      ]);
+
+      expect(exitCode).toBe(0);
+      expect(stderr).toContain(`the second application failed for ${out}: once.jq.`);
+      expect(stderr).toContain('already done');
+      expect(settings()).toEqual({ done: true });
+    });
+
+    it('does not check a target with a transform that fails, but checks the others', async () => {
+      const other = join(dir, 'other.json').replace(/\\/g, '/');
+
+      const { exitCode, stderr } = await runApplier([
+        ['append.jq', '.a += ["x"]'],
+        ['broken.jq', 'error("boom")'],
+        ['other.jq', '.b += ["x"]', other],
+      ]);
+
+      expect(exitCode).toBe(1);
+      expect(stderr).not.toContain('append.jq');
+      expect(stderr).toContain(`not idempotent for ${other}: other.jq.`);
+    });
+
+    it('checks two spellings of one target together, in manifest order', async () => {
+      // Each is idempotent alone: only the pair changes on a second application.
+      const { stderr } = await runApplier([
+        ['copy.jq', '.y = .x'],
+        ['set.jq', '.x = 1', `${dir.replace(/\\/g, '/')}/./out.json`],
+      ]);
+
+      expect(stderr).toContain(`not idempotent for ${out}: copy.jq, set.jq.`);
+      expect(stderr.match(/not idempotent/g)).toHaveLength(1);
+    });
+  });
 
   // Proves the bash wrapper resolves paths from the script dir, not the caller's
   // cwd. Windows-path handling under Git Bash is finicky, so this runs on

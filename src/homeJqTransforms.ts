@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
@@ -103,6 +103,8 @@ export interface ApplyResult {
   target: string;
   created: boolean;
   ok: boolean;
+  // What was written to the target, when ok.
+  output?: string;
   error?: string;
 }
 
@@ -163,7 +165,7 @@ export function applyTransforms(opts: {
       });
       continue;
     }
-    results.push({ transform: entry.transform, target, created, ok: true });
+    results.push({ transform: entry.transform, target, created, ok: true, output: r.stdout });
   }
   return results;
 }
@@ -199,9 +201,38 @@ export type IdempotenceResult =
   | { status: 'first-application-failed' }
   | { status: 'second-application-failed'; error: string };
 
+function applyChain(
+  transformPaths: string[],
+  input: string,
+  runJq: JqRunner,
+): { output: string } | { error: string } {
+  let output = input;
+  for (const transformPath of transformPaths) {
+    const r = runJq(transformPath, output);
+    if (r.code !== 0) return { error: r.stderr.trim() || `jq exited ${r.code}` };
+    output = r.stdout;
+  }
+  return { output };
+}
+
 /**
- * Applies a chain of transforms to `input`, then applies it again to that result,
- * entirely in memory, and compares the two results as parsed JSON.
+ * Applies a chain of transforms again to `firstResult`, the result it already
+ * gave, entirely in memory, and compares the two results as parsed JSON.
+ */
+export function checkSecondApplication(opts: {
+  transformPaths: string[];
+  firstResult: string;
+  runJq?: JqRunner;
+}): Exclude<IdempotenceResult, { status: 'first-application-failed' }> {
+  const runJq = opts.runJq ?? defaultJqRunner;
+  const second = applyChain(opts.transformPaths, opts.firstResult, runJq);
+  if ('error' in second) return { status: 'second-application-failed', error: second.error };
+  return { status: sameJson(opts.firstResult, second.output) ? 'unchanged' : 'changed' };
+}
+
+/**
+ * Applies a chain of transforms to `input`, then checks that result with
+ * `checkSecondApplication`.
  */
 export function checkIdempotence(opts: {
   transformPaths: string[];
@@ -209,20 +240,13 @@ export function checkIdempotence(opts: {
   runJq?: JqRunner;
 }): IdempotenceResult {
   const runJq = opts.runJq ?? defaultJqRunner;
-  const applyChain = (input: string): { output: string } | { error: string } => {
-    let output = input;
-    for (const transformPath of opts.transformPaths) {
-      const r = runJq(transformPath, output);
-      if (r.code !== 0) return { error: r.stderr.trim() || `jq exited ${r.code}` };
-      output = r.stdout;
-    }
-    return { output };
-  };
-  const first = applyChain(opts.input);
+  const first = applyChain(opts.transformPaths, opts.input, runJq);
   if ('error' in first) return { status: 'first-application-failed' };
-  const second = applyChain(first.output);
-  if ('error' in second) return { status: 'second-application-failed', error: second.error };
-  return { status: sameJson(first.output, second.output) ? 'unchanged' : 'changed' };
+  return checkSecondApplication({
+    transformPaths: opts.transformPaths,
+    firstResult: first.output,
+    runJq,
+  });
 }
 
 // Key order and formatting are ignored. Output that is not a single JSON value
@@ -289,4 +313,49 @@ export function checkManifestIdempotence(opts: {
     }
   }
   return found.map(({ targets, transforms, error }) => ({ targets, transforms, error }));
+}
+
+export interface AppliedIdempotenceWarning {
+  target: string;
+  transforms: string[];
+  // Set when the second application failed rather than changed the result.
+  error?: string;
+}
+
+/**
+ * Checks each target that `applyTransforms` wrote, against what it wrote. A
+ * chain is every result for one resolved target path, in manifest order. A
+ * target with a failed transform is not checked.
+ */
+export function checkAppliedIdempotence(opts: {
+  dir: string;
+  platform: Platform;
+  results: ApplyResult[];
+  runJq?: JqRunner;
+}): AppliedIdempotenceWarning[] {
+  const chains = new Map<string, ApplyResult[]>();
+  for (const result of opts.results) {
+    // Windows paths are case-insensitive.
+    const path = resolve(result.target);
+    const key = opts.platform === 'windows' ? path.toLowerCase() : path;
+    chains.set(key, [...(chains.get(key) ?? []), result]);
+  }
+
+  const warnings: AppliedIdempotenceWarning[] = [];
+  for (const chain of chains.values()) {
+    if (chain.some((r) => !r.ok)) continue;
+    const transforms = chain.map((r) => r.transform);
+    const result = checkSecondApplication({
+      transformPaths: transforms.map((t) => join(opts.dir, t)),
+      firstResult: chain[chain.length - 1].output!,
+      runJq: opts.runJq,
+    });
+    if (result.status === 'unchanged') continue;
+    warnings.push({
+      target: chain[0].target,
+      transforms,
+      ...(result.status === 'second-application-failed' && { error: result.error }),
+    });
+  }
+  return warnings;
 }

@@ -57,7 +57,7 @@ Put `NN-name.sh` and/or `NN-name.ps1` steps in `.susentorno/pre-scripts/` or `.s
 
 `.susentorno/home-jq-transforms/` holds a `manifest.yaml` plus `.jq` files that can specify transforms to apply to json-based configuration files. Add or edit transforms, then run `susentorno update-shares` to update the setup scripts shared to your VMs (`--dry-run` will let you preview the result of the transforms applied to an empty json document).
 
-Transforms are applied again whenever guest setup is replayed or the apply step is re-run, so they should be idempotent: `.plugins += ["x"]` adds a duplicate on every run. `update-shares` applies each target's transforms to an empty json document, applies them again to that result, and warns if the result changes or the second application fails. The warning never blocks the copy. No warning does not prove that your transforms are idempotent: one that only acts on existing settings passes this check.
+Transforms are applied again whenever guest setup is replayed or the apply step is re-run, so they should be idempotent: `.plugins += ["x"]` adds a duplicate on every run. `update-shares` applies each target's transforms to an empty json document, applies them again to that result, and warns if the result changes or the second application fails. The warning never blocks the copy. No warning does not prove that your transforms are idempotent: one that only acts on existing settings passes this check. The apply step in the guest, whether run by guest setup or by hand, warns the same way, starting from the real settings file, so it catches those for the settings that guest has. It never fails the step or writes the second result.
 
 ## Development
 

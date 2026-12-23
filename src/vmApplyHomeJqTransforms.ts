@@ -1,5 +1,10 @@
 import { platform as osPlatform } from 'node:process';
-import { applyTransforms, type Platform } from './homeJqTransforms';
+import {
+  applyTransforms,
+  checkAppliedIdempotence,
+  type AppliedIdempotenceWarning,
+  type Platform,
+} from './homeJqTransforms';
 
 const dir = process.argv[2];
 if (!dir) {
@@ -8,6 +13,15 @@ if (!dir) {
 }
 
 const platform: Platform = osPlatform === 'win32' ? 'windows' : 'linux';
+
+function formatIdempotenceWarning({ target, transforms, error }: AppliedIdempotenceWarning) {
+  const chain = transforms.join(', ');
+  return error === undefined
+    ? `apply-home-jq-transforms: warning: home settings transforms are not idempotent for ${target}: ${chain}. ` +
+        'Replay will apply them again and change the result.'
+    : `apply-home-jq-transforms: warning: the second application failed for ${target}: ${chain}. ` +
+        `Replay will apply them again. jq: ${error}`;
+}
 
 try {
   const results = applyTransforms({ dir, platform });
@@ -24,6 +38,10 @@ try {
   }
   if (results.length === 0) {
     console.log('apply-home-jq-transforms: no transforms for this platform');
+  }
+  // Advisory only: it never changes the exit code or what was written.
+  for (const warning of checkAppliedIdempotence({ dir, platform, results })) {
+    console.error(formatIdempotenceWarning(warning));
   }
   process.exit(failed ? 1 : 0);
 } catch (error) {
