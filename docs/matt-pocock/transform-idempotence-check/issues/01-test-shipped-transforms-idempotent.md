@@ -6,8 +6,8 @@
 
 **Status:** resolved
 
-- [ ] A `cli` tier test, next to the existing applier tests, runs every shipped transform chain (all entries for one target on one platform, in manifest order) through the packaged applier twice with real jq, and asserts that the two results are equal as parsed JSON.
-- [ ] Each chain is tested starting from `{}` and from a populated object that holds existing values at the keys the shipped transforms touch, plus unrelated keys.
-- [ ] The test does not write to the real home directory.
-- [ ] The test fails, not passes vacuously, if the shipped manifest is empty.
-- [ ] The test self-skips without `jq`, as its neighbors do.
+- [x] A `cli` tier test, next to the existing applier tests, runs every shipped transform chain (all entries for one target on one platform, in manifest order) through the packaged applier twice with real jq, and asserts that the two results are equal as parsed JSON.
+- [x] Each chain is tested starting from `{}` and from a populated object that holds existing values at the keys the shipped transforms touch, plus unrelated keys.
+- [x] The test does not write to the real home directory.
+- [x] The test fails, not passes vacuously, if the shipped manifest is empty.
+- [x] The test self-skips without `jq`, as its neighbors do.
