@@ -4,7 +4,7 @@
 
 **Blocked by:** 02 (`update-shares` warns when home settings transforms are not idempotent).
 
-**Status:** ready-for-review
+**Status:** resolved
 
 - [x] The applier reuses the check from 02, grouping by resolved target path. Its starting input is what the chain's first transform received in the normal apply, including the `{}` fallback for a missing or unparseable file.
 - [x] The second application is kept in memory. The target holds the result of one application.

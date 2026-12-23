@@ -322,4 +322,26 @@ describe.skipIf(!hasJq)('susentorno update-shares', () => {
     expect(stderr).toContain('not copying');
     expect(stderr).not.toContain('idempotent');
   });
+
+  it('reads output that is not one JSON value as {} between transforms, as a replay does', async () => {
+    const { stderr } = await updateShares([
+      { transform: 'twice.jq', program: '., .', linux: '~/a.json' },
+      { transform: 'set.jq', program: '.x = 1', linux: '~/a.json' },
+    ]);
+    expect(stderr).toBe('');
+  });
+
+  it('warns, and still copies, when jq cannot be run to the end a second time', async () => {
+    // The second result is too large for the runner to capture, so it throws.
+    const { exitCode, stdout, stderr } = await updateShares([
+      {
+        transform: 'grows.jq',
+        program: 'if .done then .big = ("a" * 2000000) else .done = true end',
+        linux: '~/a.json',
+      },
+    ]);
+    expect(exitCode).toBe(0);
+    expect(stderr).toContain('the second application failed for ~/a.json (linux): grows.jq.');
+    expect(stdout).toContain('refreshed home-jq-transforms');
+  });
 });

@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: resolved
 
 # Warn about home settings transforms that are not idempotent
 

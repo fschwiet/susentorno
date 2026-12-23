@@ -7,6 +7,7 @@ import {
   resolveTarget,
   applyTransforms,
   previewTransforms,
+  checkManifestIdempotence,
   type JqRunner,
 } from '../../src/homeJqTransforms';
 
@@ -226,5 +227,29 @@ describe('home settings transforms', () => {
         expect(p.output).toBeUndefined();
       });
     });
+  });
+});
+
+describe('checkManifestIdempotence', () => {
+  it('keeps platforms apart when the same transforms fail in different ways', () => {
+    write('a.jq', '.');
+    write('manifest.yaml', '- transform: a.jq\n  linux: ~/a.json\n  windows: ~/a.json\n');
+    // Linux (checked first) changes its result; Windows fails the second time.
+    let calls = 0;
+    const runJq: JqRunner = () => {
+      calls += 1;
+      return calls === 4
+        ? { code: 5, stdout: '', stderr: 'boom' }
+        : { code: 0, stdout: `{"n":${calls}}`, stderr: '' };
+    };
+
+    expect(checkManifestIdempotence({ dir, runJq })).toEqual([
+      { targets: [{ target: '~/a.json', platforms: ['linux'] }], transforms: ['a.jq'] },
+      {
+        targets: [{ target: '~/a.json', platforms: ['windows'] }],
+        transforms: ['a.jq'],
+        error: 'boom',
+      },
+    ]);
   });
 });

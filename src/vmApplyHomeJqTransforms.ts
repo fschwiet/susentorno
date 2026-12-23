@@ -2,6 +2,7 @@ import { platform as osPlatform } from 'node:process';
 import {
   applyTransforms,
   checkAppliedIdempotence,
+  describeIdempotenceWarning,
   type AppliedIdempotenceWarning,
   type Platform,
 } from './homeJqTransforms';
@@ -15,12 +16,7 @@ if (!dir) {
 const platform: Platform = osPlatform === 'win32' ? 'windows' : 'linux';
 
 function formatIdempotenceWarning({ target, transforms, error }: AppliedIdempotenceWarning) {
-  const chain = transforms.join(', ');
-  return error === undefined
-    ? `apply-home-jq-transforms: warning: home settings transforms are not idempotent for ${target}: ${chain}. ` +
-        'Replay will apply them again and change the result.'
-    : `apply-home-jq-transforms: warning: the second application failed for ${target}: ${chain}. ` +
-        `Replay will apply them again. jq: ${error}`;
+  return `apply-home-jq-transforms: warning: ${describeIdempotenceWarning(target, transforms, error)}`;
 }
 
 try {

@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately).
 
-**Status:** ready-for-review
+**Status:** resolved
 
 - [x] The check lives in the home settings transform module and can take any starting input, so that the guest applier can reuse it.
 - [x] A chain is every manifest entry for one target on one platform, in manifest order. Linux and Windows are checked separately, grouping by the target string as written in the manifest.

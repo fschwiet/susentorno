@@ -108,6 +108,16 @@ export interface ApplyResult {
   error?: string;
 }
 
+// A transform reads a target that is not one JSON value as `{}`.
+function transformInput(current: string): string {
+  try {
+    JSON.parse(current);
+    return current;
+  } catch {
+    return '{}';
+  }
+}
+
 export function applyTransforms(opts: {
   dir: string;
   platform: Platform;
@@ -131,13 +141,7 @@ export function applyTransforms(opts: {
       input = '{}';
       created = true;
     } else {
-      const current = readFileSync(target, 'utf8');
-      try {
-        JSON.parse(current);
-        input = current;
-      } catch {
-        input = '{}';
-      }
+      input = transformInput(readFileSync(target, 'utf8'));
       created = false;
     }
 
@@ -208,7 +212,14 @@ function applyChain(
 ): { output: string } | { error: string } {
   let output = input;
   for (const transformPath of transformPaths) {
-    const r = runJq(transformPath, output);
+    // Each transform reads what the applier would read back from the target.
+    // A runner that throws is reported too: the check must never abort its caller.
+    let r: JqRunResult;
+    try {
+      r = runJq(transformPath, transformInput(output));
+    } catch (error) {
+      return { error: (error as Error).message };
+    }
     if (r.code !== 0) return { error: r.stderr.trim() || `jq exited ${r.code}` };
     output = r.stdout;
   }
@@ -266,6 +277,20 @@ export interface IdempotenceWarning {
   error?: string;
 }
 
+// The wording shared by the host and guest warnings.
+export function describeIdempotenceWarning(
+  where: string,
+  transforms: string[],
+  error: string | undefined,
+): string {
+  const chain = transforms.join(', ');
+  return error === undefined
+    ? `home settings transforms are not idempotent for ${where}: ${chain}. ` +
+        'Replay will apply them again and change the result.'
+    : `the second application failed for ${where}: ${chain}. ` +
+        `Replay will apply them again. jq: ${error}`;
+}
+
 /**
  * Checks every chain in the manifest starting from `{}`. A chain is every entry
  * for one target string on one platform, in manifest order. A target holding a
@@ -290,11 +315,13 @@ export function checkManifestIdempotence(opts: {
       });
       if (result.status !== 'changed' && result.status !== 'second-application-failed') continue;
 
-      // Linux and Windows share a problem when the same transforms fail on the
-      // same target string, or when the very same manifest entries form both chains.
+      // Linux and Windows share a problem when the same transforms go wrong in
+      // the same way, and either the target string or the manifest entries match.
+      const error = result.status === 'second-application-failed' ? result.error : undefined;
       const chainId = chain.map((e) => entries.indexOf(e)).join(',');
       const shared = found.find(
         (w) =>
+          w.error === error &&
           w.transforms.join('\n') === transforms.join('\n') &&
           (w.chain === chainId || w.targets.some((t) => t.target === target)),
       );
@@ -303,7 +330,7 @@ export function checkManifestIdempotence(opts: {
           chain: chainId,
           targets: [{ target, platforms: [platform] }],
           transforms,
-          ...(result.status === 'second-application-failed' && { error: result.error }),
+          ...(error !== undefined && { error }),
         });
         continue;
       }

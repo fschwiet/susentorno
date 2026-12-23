@@ -6,6 +6,7 @@ import type { Command } from 'commander';
 import { requireEnvPathsOrExit } from '../envPaths';
 import {
   checkManifestIdempotence,
+  describeIdempotenceWarning,
   previewTransforms,
   type IdempotenceWarning,
 } from '../homeJqTransforms';
@@ -16,12 +17,7 @@ import { generateMcpPostScript } from '../mcpPostScript';
 
 function formatIdempotenceWarning({ targets, transforms, error }: IdempotenceWarning): string {
   const where = targets.map((t) => `${t.target} (${t.platforms.join(', ')})`).join(', ');
-  const chain = transforms.join(', ');
-  return error === undefined
-    ? `\nupdate-shares: warning: home settings transforms are not idempotent for ${where}: ${chain}. ` +
-        'Replay will apply them again and change the result.'
-    : `\nupdate-shares: warning: the second application failed for ${where}: ${chain}. ` +
-        `Replay will apply them again. jq: ${error}`;
+  return `\nupdate-shares: warning: ${describeIdempotenceWarning(where, transforms, error)}`;
 }
 
 interface UpdateSharesOptions {
