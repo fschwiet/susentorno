@@ -266,7 +266,7 @@ export function createUsbipd(run: UsbipdRun) {
       await call(['--version']);
     },
 
-    /** Windows USB visibility for ticket 20 as well: needs no elevation. */
+    /** The USB devices Windows sees. Needs no elevation. */
     readState,
 
     /** The one plugged-in device with this serial; refuses a missing, duplicated or unsafe serial. */

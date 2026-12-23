@@ -1,5 +1,5 @@
 {
-  "_provenance": "CAPTURED from a real usbipd-win 5.3.0 on a physical Windows host (not a disposable guest), recorded by the maintainer in ticket 22: the output of `usbipd attach --wsl --busid 1-1` while a host adb.exe server held the phone. Output is stdout+stderr, one line per entry.",
+  "_provenance": "CAPTURED from a real usbipd-win 5.3.0 on a physical Windows host (not a disposable guest), recorded by the maintainer: the output of `usbipd attach --wsl --busid 1-1` while a host adb.exe server held the phone. Output is stdout+stderr, one line per entry.",
   "exit": 1,
   "lines": [
     "usbipd: info: Using WSL distribution 'Ubuntu' to attach; the device will be available in all WSL 2 distributions.",

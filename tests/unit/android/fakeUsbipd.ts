@@ -4,7 +4,7 @@ import type { UsbipdRun } from '../../../src/android/usbipd';
 /*
  * Fakes for usbipd-win and the Windows Firewall, shared by the adapter and command tests.
  *  - CAPTURED: read from tests/fixtures/usbipd-win, which a real usbipd-win 5.3.0 produced
- *    (the held-attach output on a physical host in ticket 22, the rest in a disposable guest).
+ *    (the held-attach and empty policy-list outputs on a physical host, the rest in a disposable guest).
  *  - FROM SOURCE: written by hand from dorssel/usbipd-win at tag v5.3.0. State shape from
  *    Usbipd.Automation/Device.cs and Usbipd/CommandHandlersCli.cs (State), messages from
  *    CommandHandlersCli.cs and ConsoleTools.cs, exit codes from Usbipd/ExitCode.cs.
@@ -46,7 +46,7 @@ export const PIXEL: FakeDevice = {
 };
 /**
  * CAPTURED: the output of `usbipd attach --wsl` while a host adb.exe server holds the phone.
- * Recorded on a physical host in ticket 22, not in a disposable guest.
+ * Recorded on a physical host, not in a disposable guest.
  */
 export const HELD_ATTACH_OUTPUT = (
   JSON.parse(
@@ -254,7 +254,7 @@ export const WSL = {
   subnet: '172.26.144.0/20',
 };
 
-/** The remote address as Windows reports a subnet it was given as a prefix length (CAPTURED on this host in ticket 24). */
+/** The remote address as Windows reports a subnet it was given as a prefix length (CAPTURED on a physical host). */
 export const asWindowsMask = (cidr: string): string => {
   const [network, length] = cidr.split('/');
   const bits = Number(length);
@@ -314,7 +314,7 @@ export function fakeFirewall(rows: Record<string, string>[]) {
         );
         return { exitCode: 0, stdout: '' };
       }
-      // CAPTURED (ticket 31): without elevation, enumerating filters with -All is denied.
+      // CAPTURED: without elevation, enumerating filters with -All is denied.
       if (/Get-NetFirewall\w*Filter\s+-All/.test(command)) {
         return { exitCode: 1, stdout: 'ERROR: Access is denied.' };
       }
