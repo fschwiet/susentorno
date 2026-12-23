@@ -6,7 +6,7 @@
 
 **Category:** enhancement
 
-**Status:** ready-for-review
+**Status:** resolved
 
 Raised by the maintainer during [ticket 23](23-accept-the-feature-on-the-physical-host.md): the message is enough without blocking on a confirmation, since the operator already has to enable USB debugging on the phone to use the feature. The prompt today:
 

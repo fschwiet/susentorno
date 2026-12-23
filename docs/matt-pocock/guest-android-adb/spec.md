@@ -1,6 +1,6 @@
 # Spec: USB Android device access for an isolated Windows guest
 
-Status: ready-for-agent
+Status: resolved
 
 Source: [wayfinder map](map.md) and its resolved tickets `issues/01`–`issues/08`. Where this spec summarizes a ticket, the ticket's Answer is authoritative. Decisions marked **(new)** were not made in a ticket. They fill gaps found while checking the tickets against the codebase.
 
