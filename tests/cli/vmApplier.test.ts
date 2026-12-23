@@ -3,6 +3,7 @@ import { execa } from 'execa';
 import { fileURLToPath } from 'node:url';
 import {
   copyFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -13,7 +14,7 @@ import {
 import { tmpdir, platform } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
-import { previewTransforms } from '../../src/homeJqTransforms';
+import { loadManifest, previewTransforms } from '../../src/homeJqTransforms';
 
 const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
 const applierUbuntu = join(
@@ -96,6 +97,60 @@ describe('vm applier bundle', () => {
       expect(typeof parsed).toBe('object');
     }
   });
+
+  it.skipIf(!hasJq)(
+    'every shipped transform chain gives the same result when applied twice (real jq)',
+    async () => {
+      // A chain is every entry for one target on one platform, in manifest order.
+      const entries = loadManifest(seedDir);
+      const chains = (['linux', 'windows'] as const).flatMap((guest) =>
+        [...new Set(entries.flatMap((e) => e[guest] ?? []))].map((target) => ({
+          name: `${guest} ${target}`,
+          transforms: entries.filter((e) => e[guest] === target).map((e) => e.transform),
+        })),
+      );
+      // Guard against a vacuous pass on an emptied manifest.
+      expect(chains.length).toBeGreaterThan(0);
+
+      // Existing values at the keys the shipped transforms touch, plus unrelated keys.
+      const populated = {
+        hasCompletedOnboarding: false,
+        'openai-codex': { type: 'api_key', access: 'old', refresh: 'old', expires: 1, extra: 'x' },
+        theme: 'dark',
+        projects: { '/work': { allowedTools: ['Bash'] } },
+      };
+      // `undefined` leaves the target missing, which the applier reads as `{}`.
+      const starts = [undefined, populated];
+
+      const dir = mkdtempSync(join(tmpdir(), 'applier-'));
+      try {
+        cpSync(seedDir, dir, { recursive: true });
+        const out = join(dir, 'out.json');
+        // The applier runs the host's platform only, so each chain is written
+        // under that key, with a throwaway target in place of the home file.
+        const key = platform() === 'win32' ? 'windows' : 'linux';
+        for (const { name, transforms } of chains) {
+          writeFileSync(
+            join(dir, 'manifest.yaml'),
+            JSON.stringify(transforms.map((transform) => ({ transform, [key]: out }))),
+          );
+          for (const start of starts) {
+            rmSync(out, { force: true });
+            if (start) writeFileSync(out, JSON.stringify(start));
+            const apply = async (): Promise<unknown> => {
+              await execa('node', [applierUbuntu, dir]);
+              return JSON.parse(readFileSync(out, 'utf8'));
+            };
+            const first = await apply();
+            const second = await apply();
+            expect(second, `${name} from ${start ? 'populated settings' : '{}'}`).toEqual(first);
+          }
+        }
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 
   // Proves the bash wrapper resolves paths from the script dir, not the caller's
   // cwd. Windows-path handling under Git Bash is finicky, so this runs on

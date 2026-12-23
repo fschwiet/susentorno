@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately).
 
-**Status:** ready-for-agent
+**Status:** ready-for-review
 
 - [ ] A `cli` tier test, next to the existing applier tests, runs every shipped transform chain (all entries for one target on one platform, in manifest order) through the packaged applier twice with real jq, and asserts that the two results are equal as parsed JSON.
 - [ ] Each chain is tested starting from `{}` and from a populated object that holds existing values at the keys the shipped transforms touch, plus unrelated keys.
