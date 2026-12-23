@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes, type Hash } from 'node:crypto';
 import { createServer, type AddressInfo, type Server, type Socket } from 'node:net';
 
 const command = (name: string) => Buffer.from(name, 'latin1').readUInt32LE(0);
@@ -12,6 +12,12 @@ const WRTE = command('WRTE');
 // What the server says it accepts, and the version from which checksums are ignored.
 const MAX_PAYLOAD = 1024 * 1024;
 const VERSION = 0x01000001;
+
+// A phone's USB packet, and how much it reads at a time.
+const USB_PACKET = 512;
+const USB_READ = 16 * 1024;
+/** How long the device takes over each write it receives. */
+const WRITE_MS = 2;
 
 const AUTH_TOKEN = 1;
 const AUTH_SIGNATURE = 2;
@@ -35,6 +41,11 @@ export interface StubAdbDevice {
  * until the server offers a public key, then approves it, as a phone's owner would,
  * unless told to wait.
  * Any shell command answers `stub:<service>`, and `exec:bulk` answers `bulk`.
+ * `exec:sha256 <length>` slowly reads that many bytes and answers their hash in hex.
+ *
+ * It also behaves as a phone does over USB/IP, which loses the zero-length packet that
+ * ends a payload of whole USB packets: it notices such a payload only when the next
+ * message arrives, unless the payload exactly fills its reads.
  */
 export async function startStubAdbDevice(bulk: Buffer = Buffer.alloc(0)): Promise<StubAdbDevice> {
   const sockets = new Set<Socket>();
@@ -66,6 +77,8 @@ export async function startStubAdbDevice(bulk: Buffer = Buffer.alloc(0)): Promis
       pending.set(stream, data.subarray(MAX_PAYLOAD));
       send(WRTE, stream, stream, data.subarray(0, MAX_PAYLOAD));
     };
+    /** The uploads being read, by the server's stream id. */
+    const uploads = new Map<number, { left: number; hash: Hash }>();
     let token = randomBytes(20);
     const challenge = () => {
       token = randomBytes(20);
@@ -84,17 +97,38 @@ export async function startStubAdbDevice(bulk: Buffer = Buffer.alloc(0)): Promis
         else awaitingApproval.add(connect);
       } else if (cmd === OPEN) {
         const service = payload.toString('latin1').replace(/\0$/, '');
+        const upload = /^exec:sha256 (\d+)$/.exec(service);
+        if (upload) {
+          uploads.set(arg0, { left: Number(upload[1]), hash: createHash('sha256') });
+          return send(OKAY, arg0, arg0);
+        }
         if (service === 'exec:bulk') pending.set(arg0, bulk);
         else if (service.startsWith('shell')) pending.set(arg0, Buffer.from(`stub:${service}\n`));
         else return send(CLSE, 0, arg0);
         send(OKAY, arg0, arg0);
         sendNext(arg0);
+      } else if (cmd === WRTE) {
+        const upload = uploads.get(arg0);
+        if (!upload) return;
+        upload.hash.update(payload);
+        upload.left -= payload.length;
+        setTimeout(() => {
+          send(OKAY, arg0, arg0);
+          if (upload.left > 0) return;
+          uploads.delete(arg0);
+          pending.set(arg0, Buffer.from(upload.hash.digest('hex')));
+          sendNext(arg0);
+        }, WRITE_MS);
+      } else if (cmd === CLSE) {
+        uploads.delete(arg0);
+        pending.delete(arg0);
       } else if (cmd === OKAY) {
         // The server has taken the last write.
         sendNext(arg0);
       }
     };
     let received = Buffer.alloc(0);
+    let unnoticed: (() => void) | undefined;
     socket.on('data', (chunk: Buffer) => {
       received = Buffer.concat([received, chunk]);
       while (received.length >= 24) {
@@ -102,7 +136,13 @@ export async function startStubAdbDevice(bulk: Buffer = Buffer.alloc(0)): Promis
         if (received.length < end) return;
         const message = received.subarray(0, end);
         received = received.subarray(end);
-        handle(message.readUInt32LE(0), message.readUInt32LE(4), message.subarray(24));
+        unnoticed?.();
+        unnoticed = undefined;
+        const length = message.length - 24;
+        const deliver = () =>
+          handle(message.readUInt32LE(0), message.readUInt32LE(4), message.subarray(24));
+        if (length % USB_PACKET === 0 && length % USB_READ !== 0) unnoticed = deliver;
+        else deliver();
       }
     });
   });

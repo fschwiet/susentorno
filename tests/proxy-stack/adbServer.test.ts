@@ -1,4 +1,10 @@
-import { constants, createPrivateKey, createPublicKey, publicDecrypt } from 'node:crypto';
+import {
+  constants,
+  createHash,
+  createPrivateKey,
+  createPublicKey,
+  publicDecrypt,
+} from 'node:crypto';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { createConnection, createServer, type AddressInfo, type Server } from 'node:net';
@@ -114,6 +120,36 @@ describe('the confined ADB server', () => {
     expect(reply.toString('latin1', 0, 4)).toBe('OKAY');
     expect(reply.length - 4).toBe(BULK.length);
     expect(reply.subarray(4).equals(BULK)).toBe(true);
+  });
+
+  it.each([
+    // Always one whole USB packet, so the device never notices it by itself.
+    { length: 512, runs: 3 },
+    { length: 4_000_256, runs: 20 },
+  ])('finishes every upload of $length bytes', async ({ length, runs }) => {
+    await expect.poll(() => devices(), { timeout: 15_000 }).toContain('\tdevice');
+    const sent = BULK.subarray(0, length);
+    const expected = createHash('sha256').update(sent).digest('hex');
+    const service = `exec:sha256 ${length}`;
+    for (let run = 1; run <= runs; run++) {
+      const stream = server.openConnection();
+      stream.on('error', () => {});
+      stream.write('0012host:transport-any');
+      await once(stream, 'data');
+      stream.write(service.length.toString(16).padStart(4, '0') + service);
+      const [opened] = (await once(stream, 'data')) as [Buffer];
+      expect(opened.toString()).toBe('OKAY');
+      stream.write(sent);
+      const giveUp = setTimeout(() => stream.destroy(new Error('frozen')), 5000);
+      let reply = '';
+      try {
+        for await (const chunk of stream) reply += String(chunk);
+      } catch (error) {
+        reply = (error as Error).message;
+      }
+      clearTimeout(giveUp);
+      expect(reply, `upload ${run}`).toBe(expected);
+    }
   });
 
   it('authenticates with the dedicated key and holds no other', () => {
